@@ -485,12 +485,19 @@ function wireStep(){
 
 // ---------- LIVE CAMERA CAPTURE ----------
 let cameraStream = null;
-async function openCameraCapture(){
-  const modal = document.createElement('div');
-  modal.className = 'overlay';
-  modal.id = 'cameraOverlay';
-  modal.style.zIndex = 500;
-  modal.innerHTML = `
+// Zoom state. Two modes, chosen automatically per device:
+//  - "hardware": the camera track itself supports a zoom constraint (rare on phones,
+//    more common on laptops with proper cameras) — the video stream itself is zoomed,
+//    so capturing it is a plain full-frame draw.
+//  - "digital": fallback for every other device — we scale the <video> up with CSS and,
+//    when snapping the photo, crop the canvas draw to match exactly what's on screen,
+//    so the saved photo matches the framed/zoomed preview rather than the full sensor view.
+let zoomState = { mode:'digital', min:1, max:3, value:1, track:null };
+
+const CARD_ASPECT = 1.586; // ID-1 card ratio (85.6mm x 53.98mm), same as a bank KYC scan frame
+
+function cameraOverlayHtml(){
+  return `
     <div class="sheet" style="max-width:480px;">
       <div class="sheet-head">
         <h2>Camera</h2>
@@ -500,6 +507,14 @@ async function openCameraCapture(){
         <div style="padding:30px 10px;color:var(--ink-dim);font-size:14px;">Requesting camera access…</div>
       </div>
     </div>`;
+}
+
+async function openCameraCapture(){
+  const modal = document.createElement('div');
+  modal.className = 'overlay';
+  modal.id = 'cameraOverlay';
+  modal.style.zIndex = 500;
+  modal.innerHTML = cameraOverlayHtml();
   document.body.appendChild(modal);
   document.getElementById('camCloseX').onclick = closeCameraCapture;
 
@@ -507,17 +522,60 @@ async function openCameraCapture(){
     if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
       throw new Error('no-media-devices');
     }
-    cameraStream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}, audio:false});
+    cameraStream = await navigator.mediaDevices.getUserMedia({
+      video:{facingMode:'environment', width:{ideal:1920}, height:{ideal:1080}}, audio:false
+    });
     const body = document.getElementById('camBody');
     if(!body){ stopCameraStream(); return; }
     body.innerHTML = `
-      <video id="camVideo" autoplay playsinline style="width:100%;border-radius:12px;background:#000;max-height:360px;"></video>
-      <div style="margin-top:14px;">
+      <div id="camStage" style="position:relative;border-radius:12px;overflow:hidden;background:#000;">
+        <video id="camVideo" autoplay playsinline muted
+          style="width:100%;display:block;max-height:420px;object-fit:cover;transform-origin:center center;"></video>
+        <div id="camFrame" style="position:absolute;inset:0;pointer-events:none;
+            display:flex;align-items:center;justify-content:center;">
+          <div id="camCardOutline" style="position:relative;width:84%;
+              box-shadow:0 0 0 2000px rgba(0,0,0,.45);border-radius:14px;">
+            <div style="position:absolute;top:-2px;left:-2px;width:26px;height:26px;
+                border-top:4px solid #fff;border-left:4px solid #fff;border-radius:10px 0 0 0;"></div>
+            <div style="position:absolute;top:-2px;right:-2px;width:26px;height:26px;
+                border-top:4px solid #fff;border-right:4px solid #fff;border-radius:0 10px 0 0;"></div>
+            <div style="position:absolute;bottom:-2px;left:-2px;width:26px;height:26px;
+                border-bottom:4px solid #fff;border-left:4px solid #fff;border-radius:0 0 0 10px;"></div>
+            <div style="position:absolute;bottom:-2px;right:-2px;width:26px;height:26px;
+                border-bottom:4px solid #fff;border-right:4px solid #fff;border-radius:0 0 10px 0;"></div>
+          </div>
+        </div>
+        <div style="position:absolute;left:0;right:0;bottom:8px;text-align:center;pointer-events:none;">
+          <span style="background:rgba(0,0,0,.55);color:#fff;font-size:12px;padding:4px 10px;border-radius:999px;">
+            Fit the ID card inside the frame
+          </span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;margin-top:14px;">
+        <span style="font-size:16px;color:var(--ink-dim);">−</span>
+        <input type="range" id="camZoom" min="1" max="3" step="0.01" value="1" style="flex:1;">
+        <span style="font-size:16px;color:var(--ink-dim);">+</span>
+      </div>
+      <div style="margin-top:12px;">
         <button class="btn btn-primary" id="camSnap">Take photo</button>
       </div>`;
     const video = document.getElementById('camVideo');
     video.srcObject = cameraStream;
     document.getElementById('camSnap').onclick = ()=> snapCameraPhoto(video);
+
+    // Size the frame outline to the ID-card aspect ratio, bounded by the stage itself.
+    const outline = document.getElementById('camCardOutline');
+    const sizeOutline = ()=>{
+      const stage = document.getElementById('camStage');
+      if(!stage || !outline) return;
+      const stageW = stage.clientWidth * 0.84;
+      outline.style.height = Math.round(stageW / CARD_ASPECT) + 'px';
+    };
+    video.onloadedmetadata = sizeOutline;
+    window.addEventListener('resize', sizeOutline);
+    sizeOutline();
+
+    setupCameraZoom(video, cameraStream.getVideoTracks()[0]);
   }catch(e){
     stopCameraStream();
     closeCameraCapture();
@@ -526,12 +584,82 @@ async function openCameraCapture(){
     if(fi) fi.click();
   }
 }
+
+function setupCameraZoom(video, track){
+  zoomState = { mode:'digital', min:1, max:3, value:1, track };
+  const slider = document.getElementById('camZoom');
+
+  // Prefer real hardware/optical zoom when the device's camera exposes it.
+  try{
+    const caps = track.getCapabilities ? track.getCapabilities() : null;
+    if(caps && caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number'){
+      zoomState.mode = 'hardware';
+      zoomState.min = caps.zoom.min;
+      zoomState.max = caps.zoom.max;
+      zoomState.value = (track.getSettings && track.getSettings().zoom) || caps.zoom.min;
+      slider.min = caps.zoom.min;
+      slider.max = caps.zoom.max;
+      slider.step = (caps.zoom.max - caps.zoom.min) / 100 || 0.1;
+      slider.value = zoomState.value;
+    }
+  }catch(e){ /* fall through to digital zoom */ }
+
+  function applyZoom(val){
+    val = Math.min(zoomState.max, Math.max(zoomState.min, val));
+    zoomState.value = val;
+    if(zoomState.mode === 'hardware'){
+      track.applyConstraints({advanced:[{zoom: val}]}).catch(()=>{});
+    } else {
+      // Digital fallback: visually scale the video; snapCameraPhoto crops to match.
+      video.style.transform = `scale(${val})`;
+    }
+  }
+
+  slider.oninput = (e)=> applyZoom(parseFloat(e.target.value));
+
+  // Pinch-to-zoom directly on the video, in addition to the slider.
+  let pinchStartDist = null, pinchStartZoom = 1;
+  const stage = document.getElementById('camStage');
+  function touchDist(touches){
+    const dx = touches[0].clientX - touches[1].clientX;
+    const dy = touches[0].clientY - touches[1].clientY;
+    return Math.hypot(dx, dy);
+  }
+  stage.addEventListener('touchstart', (e)=>{
+    if(e.touches.length === 2){
+      pinchStartDist = touchDist(e.touches);
+      pinchStartZoom = zoomState.value;
+    }
+  }, {passive:true});
+  stage.addEventListener('touchmove', (e)=>{
+    if(e.touches.length === 2 && pinchStartDist){
+      e.preventDefault();
+      const scale = touchDist(e.touches) / pinchStartDist;
+      const val = pinchStartZoom * scale;
+      applyZoom(val);
+      slider.value = val;
+    }
+  }, {passive:false});
+  stage.addEventListener('touchend', ()=>{ pinchStartDist = null; });
+}
+
 function snapCameraPhoto(video){
   const canvas = document.createElement('canvas');
-  canvas.width = video.videoWidth || 640;
-  canvas.height = video.videoHeight || 480;
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
+
+  if(zoomState.mode === 'digital' && zoomState.value > 1){
+    // The preview is CSS-scaled; crop the source rectangle to match what's actually
+    // visible on screen, centered, so the saved photo matches the framed/zoomed view.
+    const cropW = vw / zoomState.value, cropH = vh / zoomState.value;
+    const sx = (vw - cropW) / 2, sy = (vh - cropH) / 2;
+    canvas.width = cropW; canvas.height = cropH;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, cropW, cropH);
+  } else {
+    canvas.width = vw; canvas.height = vh;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  }
   const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
   stopCameraStream();
   closeCameraCapture();
