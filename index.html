@@ -786,19 +786,55 @@ function extractNameTokens(line, maxWords){
 // containing the '<<' surname/given-name separator — regardless of whether the other two lines
 // came through at all. Shared by the plain-text guess below and the word-position extractor,
 // which also uses it to locate the MRZ row on the card so it can be re-read at high zoom.
+// No longer requires a literal "<<" to be present: a real test against an actual card photo
+// showed the whole-card OCR pass can read a perfectly genuine MRZ name line without ever
+// producing two adjacent "<" characters (one chevron gets dropped, or misread as a stray
+// letter) even though the line is otherwise clearly an MRZ line. Rejecting it outright meant
+// never even trying to locate the MRZ region, so the zoomed-in refine pass this feeds never
+// got a chance to run at all.
+//
+// Dropping that check alone isn't safe by itself, though: testing against a real card showed
+// an all-caps, hyphenated printed line elsewhere on the card (a place name) can otherwise pass
+// the length/character-mix checks too, since removing spaces before this check is run strips
+// away the one thing that would normally disqualify it. Requiring a couple of literal "<"
+// characters (not necessarily adjacent) closes that gap: real MRZ lines are always padded with
+// several "<" fillers and keep at least a couple even under heavy noise, while ordinary
+// printed card text has none at all.
 function looksLikeMrzNameLine(l){
-  if(l.length < 12 || !l.includes('<<')) return false;
+  if(l.length < 12) return false;
   const meaningful = (l.match(/[A-Z<]/g) || []).length;
   if(meaningful / l.length < 0.9) return false; // almost entirely letters/filler, not prose or a label
+  if((l.match(/</g) || []).length < 2) return false; // real MRZ padding nearly always leaves some "<" behind
   return (l.match(/[A-Z]/g) || []).length >= 4;
 }
 function parseMrzNameLine(l){
   const cleaned = l.replace(/[^A-Z<]/g, ''); // drop any stray OCR noise character still mixed in
-  const parts = cleaned.split('<<').map(p => p.replace(/<+$/,'')).filter(Boolean);
-  if(parts.length < 2) return null;
+  // Prefer splitting on a literal "<<" when it's there and looks trustworthy: it correctly
+  // keeps a multi-word surname (e.g. "DE<LA<CRUZ<<JUAN") together. But real OCR often drops
+  // one of the two chevrons at the surname/given-name boundary while leaving it intact further
+  // along (in the trailing padding, say) — when that happens, splitting on "<<" grabs the
+  // wrong boundary and dumps the whole name into the surname slot. A surname with more than a
+  // few internal words is the tell that this happened, since real surnames essentially never
+  // run that long.
+  const byDouble = cleaned.split('<<').map(p => p.replace(/<+$/,'')).filter(Boolean);
+  if(byDouble.length >= 2){
+    const surnameWords = byDouble[0].split(/<+/).filter(Boolean);
+    if(surnameWords.length <= 3){
+      return {
+        lastName: byDouble[0].replace(/</g,' ').trim(),
+        firstName: byDouble[1].replace(/</g,' ').trim(),
+      };
+    }
+  }
+  // Fall back to treating ANY run of one-or-more "<" as a word boundary, tolerant of a dropped
+  // chevron. Single-character fragments are dropped — a lone stray letter is almost always a
+  // misread chevron, not a real initial. Capped at 4 words: a genuine name rarely needs more,
+  // so anything beyond that is leftover padding noise that slipped through the length filter.
+  const tokens = cleaned.split(/<+/).filter(t => t.length >= 2).slice(0, 4);
+  if(tokens.length < 2) return null;
   return {
-    lastName: parts[0].replace(/</g,' ').trim(),
-    firstName: parts[1].replace(/</g,' ').trim(),
+    lastName: tokens[0],
+    firstName: tokens.slice(1).join(' '),
   };
 }
 
@@ -939,12 +975,27 @@ function flattenBlocksToLines(blocks){
       for(const line of (para.lines||[])){
         const words = (line.words||[]).filter(w => w && w.bbox);
         if(!words.length) continue;
-        const text = words.map(w => w.text).join('');
-        const box = line.bbox || {
-          x0: Math.min(...words.map(w=>w.bbox.x0)),
-          y0: Math.min(...words.map(w=>w.bbox.y0)),
-          x1: Math.max(...words.map(w=>w.bbox.x1)),
-          y1: Math.max(...words.map(w=>w.bbox.y1)),
+        // Tesseract sometimes attaches an unrelated word to a "line" that's far off to one
+        // side — a real test showed a decorative logo next to an MRZ strip getting grouped
+        // onto the same line as the MRZ text, appending stray low-confidence glyphs to the
+        // end of it. Keep only the tightly-packed run of words starting from the leftmost one
+        // (MRZ and most printed card text has no real gaps between characters/words at this
+        // scale); a wide horizontal gap marks the start of something else, so everything past
+        // it is dropped rather than concatenated in.
+        const sorted = [...words].sort((a,b)=>a.bbox.x0-b.bbox.x0);
+        const kept = [];
+        let prevX1 = null;
+        for(const w of sorted){
+          if(prevX1 !== null && (w.bbox.x0 - prevX1) > 25) break;
+          kept.push(w);
+          prevX1 = w.bbox.x1;
+        }
+        const text = kept.map(w => w.text).join('');
+        const box = {
+          x0: Math.min(...kept.map(w=>w.bbox.x0)),
+          y0: Math.min(...kept.map(w=>w.bbox.y0)),
+          x1: Math.max(...kept.map(w=>w.bbox.x1)),
+          y1: Math.max(...kept.map(w=>w.bbox.y1)),
         };
         lines.push({ text, x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 });
       }
@@ -1303,14 +1354,17 @@ async function runOCR(dataUrl){
       if(wordGuess && wordGuess.mrzBox){
         try{
           const refinedMrz = await timeoutGuard(refineMrzRegion(worker, processed, wordGuess.mrzBox));
-          // Only accept the zoomed-in re-read if it's still recognizably the same name as the
-          // coarse guess (when there was one) — a bad crop (a merged row, a stray icon) can
-          // come back as confident nonsense, and that must never be allowed to replace a
-          // decent coarse reading. With no coarse value to compare against, there's nothing
-          // at risk of being overwritten, so the refined value is used as-is.
-          if(refinedMrz
-            && (!g.lastName || roughlyMatches(refinedMrz.lastName, g.lastName))
-            && (!g.firstName || roughlyMatches(refinedMrz.firstName, g.firstName))){
+          // Unlike the front-of-card refine below, this isn't compared against the coarse MRZ
+          // guess before being accepted: real testing showed the coarse whole-card pass can
+          // mangle the MRZ badly enough (merging two words together entirely when a chevron is
+          // lost) that requiring similarity to it would reject a correct, zoomed-in reading
+          // just because the coarse baseline it's being compared to was itself wrong — the
+          // opposite of what the check is for. refineMrzRegion already requires the zoomed
+          // text to independently pass looksLikeMrzNameLine and parseMrzNameLine (right
+          // length, mostly MRZ characters, several "<" fillers, splits into a real name) before
+          // returning anything at all, which is what actually guards against a bad crop
+          // producing unrelated nonsense.
+          if(refinedMrz){
             g.lastName = refinedMrz.lastName; g.firstName = refinedMrz.firstName;
           }
         }catch(e){
