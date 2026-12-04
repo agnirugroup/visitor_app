@@ -777,25 +777,17 @@ function mrzGuess(lines){
     .filter(l => /^[A-Z0-9<]{25,}$/.test(l));
   if(!mrzLines.length) return guess;
 
-  // Two different ICAO MRZ layouts matter here, and picking the wrong line's text as "the
-  // name" is worse than finding nothing — it silently fills the field with a document number
-  // or a date instead. TD3 (passports): 2 lines of 44 chars, name on the FIRST line after a
-  // 5-char document-type+country prefix, e.g. "P<CHEMUSTERMANN<<ANNA<MARIA<<<<...". TD1 (the
-  // 3-line strip on the BACK of most ID cards, incl. Swiss and French ones): 3 lines of 30
-  // chars, name is the WHOLE of the THIRD line, e.g. "MUSTERMANN<<ANNA<MARIA<<<<<<<<<<<<<<<".
-  // Telling them apart by each candidate line's length (rather than just grabbing the first
-  // matching line, whatever it actually contains) is what keeps a TD1 scan from misreading its
-  // document-number line as the name.
+  // Visitors almost always show an ID card, not a passport — so only the ID-card MRZ layout
+  // (TD1: a 3-line strip on the back, 30 characters each, name as the WHOLE of the third line,
+  // e.g. "MUSTERMANN<<ANNA<MARIA<<<<<<<<<<<<<<<") is handled here. A passport's own MRZ layout
+  // (TD3, 2 lines of 44 characters) is deliberately NOT parsed — for the rare passport visitor,
+  // staff enter the name manually rather than risk misreading a format this app isn't tuned
+  // for. Requiring all 3 lines (not just grabbing whichever matching line comes first) is what
+  // keeps a card's document-number or date-of-birth line from being misread as the name.
   const td1 = mrzLines.filter(l => l.length >= 28 && l.length <= 32); // 3 lines of 30 chars
-  const td3 = mrzLines.filter(l => l.length >= 42 && l.length <= 46); // 2 lines of 44 chars
-
-  let nameLine = null;
-  if(td1.length >= 3){
-    nameLine = td1[2];
-  } else if(td3.length >= 1){
-    nameLine = /^[A-Z]<[A-Z]{3}/.test(td3[0]) ? td3[0].slice(5) : td3[0];
-  }
-  if(!nameLine || !nameLine.includes('<<')) return guess;
+  if(td1.length < 3) return guess;
+  const nameLine = td1[2];
+  if(!nameLine.includes('<<')) return guess;
 
   const parts = nameLine.split('<<').map(p => p.replace(/<+$/,'')).filter(Boolean);
   if(parts.length >= 2){
