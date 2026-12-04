@@ -772,24 +772,31 @@ function extractNameTokens(line, maxWords){
 // since in that case the label-based pass simply finds nothing and leaves the fields open for it.
 function mrzGuess(lines){
   const guess = {lastName:'', firstName:''};
-  const mrzLines = lines
-    .map(l => l.replace(/\s/g,''))
-    .filter(l => /^[A-Z0-9<]{25,}$/.test(l));
-  if(!mrzLines.length) return guess;
+  // Visitors almost always show an ID card, not a passport, so this only looks for the
+  // ID-card MRZ layout (TD1: a 3-line strip on the back of the card, e.g.
+  // "IDCHEX...", "YYMMDD...", "SURNAME<<GIVEN<NAMES<<<<<<<<<<<<<<<"). An earlier version
+  // required all three lines to come through as an exact ~30-character match before trusting
+  // any of them — which is fragile in practice, since the other two lines are packed with
+  // digits (document number, birth date, expiry) that generic OCR misreads far more often
+  // (0/O, 1/I, 5/S, 8/B look-alikes, a dropped '<') than it misreads the name line, which is
+  // nothing but uppercase letters and '<' filler. So instead of needing the whole strip to be
+  // clean, this looks for just ONE line that looks like a name line on its own — almost
+  // entirely A-Z and '<', containing the '<<' surname/given-name separator — and reads the
+  // name straight out of that line, regardless of whether the other two came through at all.
+  let best = null, bestLetters = 0;
+  for(const raw of lines){
+    const l = raw.replace(/\s/g,'').toUpperCase();
+    if(l.length < 12 || !l.includes('<<')) continue;
+    const meaningful = (l.match(/[A-Z<]/g) || []).length;
+    if(meaningful / l.length < 0.9) continue; // almost entirely letters/filler, not prose or a label
+    const letters = (l.match(/[A-Z]/g) || []).length;
+    if(letters < 4) continue;
+    if(letters > bestLetters){ bestLetters = letters; best = l; } // prefer the most letter-rich candidate
+  }
+  if(!best) return guess;
 
-  // Visitors almost always show an ID card, not a passport — so only the ID-card MRZ layout
-  // (TD1: a 3-line strip on the back, 30 characters each, name as the WHOLE of the third line,
-  // e.g. "MUSTERMANN<<ANNA<MARIA<<<<<<<<<<<<<<<") is handled here. A passport's own MRZ layout
-  // (TD3, 2 lines of 44 characters) is deliberately NOT parsed — for the rare passport visitor,
-  // staff enter the name manually rather than risk misreading a format this app isn't tuned
-  // for. Requiring all 3 lines (not just grabbing whichever matching line comes first) is what
-  // keeps a card's document-number or date-of-birth line from being misread as the name.
-  const td1 = mrzLines.filter(l => l.length >= 28 && l.length <= 32); // 3 lines of 30 chars
-  if(td1.length < 3) return guess;
-  const nameLine = td1[2];
-  if(!nameLine.includes('<<')) return guess;
-
-  const parts = nameLine.split('<<').map(p => p.replace(/<+$/,'')).filter(Boolean);
+  const cleaned = best.replace(/[^A-Z<]/g, ''); // drop any stray OCR noise character still mixed in
+  const parts = cleaned.split('<<').map(p => p.replace(/<+$/,'')).filter(Boolean);
   if(parts.length >= 2){
     guess.lastName = parts[0].replace(/</g,' ').trim();
     guess.firstName = parts[1].replace(/</g,' ').trim();
