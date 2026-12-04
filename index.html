@@ -658,9 +658,26 @@ function snapCameraPhoto(video){
     sw = zw; sh = zh;
   }
 
-  canvas.width = sw; canvas.height = sh;
+  // At this point (sx,sy,sw,sh) is exactly the source-video rectangle that fills the whole
+  // stage on screen. The card-outline guide drawn over the stage is only a fraction of that:
+  // it's 84% of the stage's width, centered, with its height set from CARD_ASPECT — a fixed
+  // fraction of the stage's height too, since the stage itself always has a 3:4 aspect ratio.
+  // Previously the capture used the WHOLE stage view regardless of the outline, so the saved
+  // photo included all the background around the card (and, with the card tiny inside a
+  // mostly-background photo, gave OCR very little real text to work with). Cropping to the
+  // same region as the outline — with a little extra margin, since the guide intentionally
+  // leaves room for imperfect alignment — fixes both: the photo now matches what "frame the
+  // card" promised, and OCR gets a close-up, card-filling image instead of a distant one.
+  const outlineWFrac = Math.min(1, 0.84 * 1.08);
+  const outlineHFrac = Math.min(1, (0.84 / CARD_ASPECT * 0.75) * 1.15);
+  const ox = sx + sw * (1 - outlineWFrac) / 2;
+  const oy = sy + sh * (1 - outlineHFrac) / 2;
+  const ow = sw * outlineWFrac;
+  const oh = sh * outlineHFrac;
+
+  canvas.width = ow; canvas.height = oh;
   const ctx = canvas.getContext('2d');
-  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+  ctx.drawImage(video, ox, oy, ow, oh, 0, 0, ow, oh);
   const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
   stopCameraStream();
   closeCameraCapture();
