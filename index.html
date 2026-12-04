@@ -775,37 +775,45 @@ function extractNameTokens(line, maxWords){
 // person is relying on being exact. It's tried as a FALLBACK after the labelled fields below, not
 // before them, for exactly that reason — it still fully covers a back-of-card/MRZ-only scan,
 // since in that case the label-based pass simply finds nothing and leaves the fields open for it.
+// Visitors almost always show an ID card, not a passport, so this only looks for the ID-card
+// MRZ layout (TD1: a 3-line strip on the back of the card, e.g. "IDCHEX...", "YYMMDD...",
+// "SURNAME<<GIVEN<NAMES<<<<<<<<<<<<<<<"). An earlier version required all three lines to come
+// through as an exact ~30-character match before trusting any of them — fragile in practice,
+// since the other two lines are packed with digits (document number, birth date, expiry) that
+// generic OCR misreads far more often (0/O, 1/I, 5/S, 8/B look-alikes, a dropped '<') than it
+// misreads the name line, which is nothing but uppercase letters and '<' filler. So this looks
+// for just ONE line that looks like a name line on its own — almost entirely A-Z and '<',
+// containing the '<<' surname/given-name separator — regardless of whether the other two lines
+// came through at all. Shared by the plain-text guess below and the word-position extractor,
+// which also uses it to locate the MRZ row on the card so it can be re-read at high zoom.
+function looksLikeMrzNameLine(l){
+  if(l.length < 12 || !l.includes('<<')) return false;
+  const meaningful = (l.match(/[A-Z<]/g) || []).length;
+  if(meaningful / l.length < 0.9) return false; // almost entirely letters/filler, not prose or a label
+  return (l.match(/[A-Z]/g) || []).length >= 4;
+}
+function parseMrzNameLine(l){
+  const cleaned = l.replace(/[^A-Z<]/g, ''); // drop any stray OCR noise character still mixed in
+  const parts = cleaned.split('<<').map(p => p.replace(/<+$/,'')).filter(Boolean);
+  if(parts.length < 2) return null;
+  return {
+    lastName: parts[0].replace(/</g,' ').trim(),
+    firstName: parts[1].replace(/</g,' ').trim(),
+  };
+}
+
 function mrzGuess(lines){
   const guess = {lastName:'', firstName:''};
-  // Visitors almost always show an ID card, not a passport, so this only looks for the
-  // ID-card MRZ layout (TD1: a 3-line strip on the back of the card, e.g.
-  // "IDCHEX...", "YYMMDD...", "SURNAME<<GIVEN<NAMES<<<<<<<<<<<<<<<"). An earlier version
-  // required all three lines to come through as an exact ~30-character match before trusting
-  // any of them — which is fragile in practice, since the other two lines are packed with
-  // digits (document number, birth date, expiry) that generic OCR misreads far more often
-  // (0/O, 1/I, 5/S, 8/B look-alikes, a dropped '<') than it misreads the name line, which is
-  // nothing but uppercase letters and '<' filler. So instead of needing the whole strip to be
-  // clean, this looks for just ONE line that looks like a name line on its own — almost
-  // entirely A-Z and '<', containing the '<<' surname/given-name separator — and reads the
-  // name straight out of that line, regardless of whether the other two came through at all.
   let best = null, bestLetters = 0;
   for(const raw of lines){
     const l = raw.replace(/\s/g,'').toUpperCase();
-    if(l.length < 12 || !l.includes('<<')) continue;
-    const meaningful = (l.match(/[A-Z<]/g) || []).length;
-    if(meaningful / l.length < 0.9) continue; // almost entirely letters/filler, not prose or a label
+    if(!looksLikeMrzNameLine(l)) continue;
     const letters = (l.match(/[A-Z]/g) || []).length;
-    if(letters < 4) continue;
     if(letters > bestLetters){ bestLetters = letters; best = l; } // prefer the most letter-rich candidate
   }
   if(!best) return guess;
-
-  const cleaned = best.replace(/[^A-Z<]/g, ''); // drop any stray OCR noise character still mixed in
-  const parts = cleaned.split('<<').map(p => p.replace(/<+$/,'')).filter(Boolean);
-  if(parts.length >= 2){
-    guess.lastName = parts[0].replace(/</g,' ').trim();
-    guess.firstName = parts[1].replace(/</g,' ').trim();
-  }
+  const parsed = parseMrzNameLine(best);
+  if(parsed){ guess.lastName = parsed.lastName; guess.firstName = parsed.firstName; }
   return guess;
 }
 
@@ -982,6 +990,28 @@ function guessFieldsFromWords(allWords){
     guess.firstName = bestTokensFromRow(valueRow, 2);
     guess.firstNameBox = rowBBox(valueRow);
   }
+
+  // Also look for the MRZ name row (back of the card), independently of whether labels were
+  // found above — this gives the caller a bounding box it can re-OCR at high zoom, the same
+  // way it does for a labelled front-of-card row, which real testing showed matters just as
+  // much here: the MRZ's tiny monospace text is exactly where generic OCR drops or swaps a
+  // character (an "M" read as "N", a thin "I" dropped entirely).
+  let bestMrzRow = null, bestMrzLetters = 0;
+  for(const row of rows){
+    const joined = row.words.map(w => w.text).join('').replace(/\s/g,'').toUpperCase();
+    if(!looksLikeMrzNameLine(joined)) continue;
+    const letters = (joined.match(/[A-Z]/g) || []).length;
+    if(letters > bestMrzLetters){ bestMrzLetters = letters; bestMrzRow = row; }
+  }
+  if(bestMrzRow){
+    const joined = bestMrzRow.words.map(w => w.text).join('').replace(/\s/g,'').toUpperCase();
+    const parsed = parseMrzNameLine(joined);
+    if(parsed){
+      guess.mrzLastName = parsed.lastName;
+      guess.mrzFirstName = parsed.firstName;
+      guess.mrzBox = rowBBox(bestMrzRow);
+    }
+  }
   return guess;
 }
 
@@ -1066,6 +1096,29 @@ async function refineNameRegions(worker, processedDataUrl, boxes){
     try{ await worker.setParameters(prevParams); }catch(e){}
   }
   return out;
+}
+
+// Same idea as refineNameRegions, but for the MRZ name row specifically: restricted to the
+// exact character set the MRZ actually uses (A-Z and '<', no lowercase, no digits, no accents)
+// instead of the broader name whitelist, since real testing showed the MRZ's tiny monospace
+// text is exactly where a general-purpose OCR pass drops or swaps a character.
+async function refineMrzRegion(worker, processedDataUrl, box){
+  let img;
+  try{ img = await loadImageEl(processedDataUrl); }catch(e){ return null; }
+  const cropped = cropAndUpscaleRegion(img, box, img.width, img.height);
+  if(!cropped) return null;
+  const prevParams = { tessedit_pageseg_mode: '6', tessedit_char_whitelist: '' };
+  try{
+    await worker.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ<' });
+    const res = await worker.recognize(cropped);
+    const cleaned = ((res && res.data ? res.data.text : '') || '').toUpperCase().replace(/\s/g,'');
+    if(!looksLikeMrzNameLine(cleaned)) return null;
+    return parseMrzNameLine(cleaned);
+  }catch(e){
+    return null;
+  }finally{
+    try{ await worker.setParameters(prevParams); }catch(e){}
+  }
 }
 
 function preprocessForOCR(dataUrl){
@@ -1166,9 +1219,18 @@ async function runOCR(dataUrl){
     // the word-based value) is exactly what caused a two-word surname to get split across
     // both fields with the real first name never making it in.
     const g = { lastName:'', firstName:'' };
+    let usedMrz = false;
     if(wordGuess && (wordGuess.lastName || wordGuess.firstName)){
       g.lastName = wordGuess.lastName || (!textGuess.viaFallback && textGuess.lastName) || '';
       g.firstName = wordGuess.firstName || (!textGuess.viaFallback && textGuess.firstName) || '';
+    } else if(wordGuess && (wordGuess.mrzLastName || wordGuess.mrzFirstName)){
+      // No labelled front-of-card fields found (e.g. the photo is of the back of the card) —
+      // fall back to the MRZ. The word-position version is preferred over the plain-text one
+      // specifically because it carries a bounding box, letting the focused re-read below zoom
+      // into just that row for better character accuracy.
+      g.lastName = wordGuess.mrzLastName || '';
+      g.firstName = wordGuess.mrzFirstName || '';
+      usedMrz = true;
     } else {
       g.lastName = textGuess.lastName;
       g.firstName = textGuess.firstName;
@@ -1180,16 +1242,27 @@ async function runOCR(dataUrl){
     // longer small and crowded against the background security pattern. Only overrides the
     // coarse guess when this focused read still looks like a plausible name.
     if(statusEl()) statusEl().textContent = 'Double-checking the name, letter by letter…';
-    const boxes = {};
-    if(wordGuess && wordGuess.lastNameBox) boxes.lastName = wordGuess.lastNameBox;
-    if(wordGuess && wordGuess.firstNameBox) boxes.firstName = wordGuess.firstNameBox;
-    if(Object.keys(boxes).length){
-      try{
-        const refined = await timeoutGuard(refineNameRegions(worker, processed, boxes));
-        if(refined.lastName) g.lastName = refined.lastName;
-        if(refined.firstName) g.firstName = refined.firstName;
-      }catch(e){
-        // Timed out or failed — keep the whole-card guess from above, which already worked.
+    if(usedMrz){
+      if(wordGuess && wordGuess.mrzBox){
+        try{
+          const refinedMrz = await timeoutGuard(refineMrzRegion(worker, processed, wordGuess.mrzBox));
+          if(refinedMrz){ g.lastName = refinedMrz.lastName; g.firstName = refinedMrz.firstName; }
+        }catch(e){
+          // Timed out or failed — keep the coarse MRZ reading from above, which already worked.
+        }
+      }
+    } else {
+      const boxes = {};
+      if(wordGuess && wordGuess.lastNameBox) boxes.lastName = wordGuess.lastNameBox;
+      if(wordGuess && wordGuess.firstNameBox) boxes.firstName = wordGuess.firstNameBox;
+      if(Object.keys(boxes).length){
+        try{
+          const refined = await timeoutGuard(refineNameRegions(worker, processed, boxes));
+          if(refined.lastName) g.lastName = refined.lastName;
+          if(refined.firstName) g.firstName = refined.firstName;
+        }catch(e){
+          // Timed out or failed — keep the whole-card guess from above, which already worked.
+        }
       }
     }
     clearInterval(pollTimer);
