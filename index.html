@@ -482,14 +482,15 @@ function wireStep(){
 
 // ---------- LIVE CAMERA CAPTURE ----------
 let cameraStream = null;
-// Zoom state. Two modes, chosen automatically per device:
-//  - "hardware": the camera track itself supports a zoom constraint (rare on phones,
-//    more common on laptops with proper cameras) — the video stream itself is zoomed,
-//    so capturing it is a plain full-frame draw.
-//  - "digital": fallback for every other device — we scale the <video> up with CSS and,
-//    when snapping the photo, crop the canvas draw to match exactly what's on screen,
-//    so the saved photo matches the framed/zoomed preview rather than the full sensor view.
-let zoomState = { mode:'digital', min:1, max:3, value:1, track:null };
+// Zoom is always done digitally (CSS-scale the <video>, then crop the canvas draw to match
+// at capture time) rather than via the camera track's own hardware zoom constraint. An
+// earlier version tried hardware zoom first when the browser reported support for it — but
+// several phones report the capability without reliably honoring applyConstraints(), which
+// silently left the preview (and the saved photo) un-zoomed even though the slider moved.
+// Digital zoom has no such dependency: the visual scale and the capture crop are both code
+// we control directly, so "the zoom slider moved" and "the photo is actually zoomed in" can
+// never disagree.
+let zoomState = { min:1, max:3, value:1 };
 
 const CARD_ASPECT = 1.586; // ID-1 card ratio (85.6mm x 53.98mm), same as a bank KYC scan frame
 
@@ -530,9 +531,9 @@ async function openCameraCapture(){
     const body = document.getElementById('camBody');
     if(!body){ stopCameraStream(); return; }
     body.innerHTML = `
-      <div id="camStage" style="position:relative;border-radius:12px;overflow:hidden;background:#000;aspect-ratio:3/4;width:100%;">
+      <div id="camStage" style="position:relative;border-radius:12px;overflow:hidden;background:#000;aspect-ratio:3/4;width:100%;touch-action:none;">
         <video id="camVideo" autoplay playsinline muted
-          style="width:100%;height:100%;display:block;object-fit:cover;transform-origin:center center;"></video>
+          style="width:100%;height:100%;display:block;object-fit:cover;transform-origin:center center;touch-action:none;"></video>
         <div id="camFrame" style="position:absolute;inset:0;pointer-events:none;
             display:flex;align-items:center;justify-content:center;">
           <div id="camCardOutline" style="position:relative;width:84%;
@@ -577,7 +578,7 @@ async function openCameraCapture(){
     window.addEventListener('resize', sizeOutline);
     sizeOutline();
 
-    setupCameraZoom(video, cameraStream.getVideoTracks()[0]);
+    setupCameraZoom(video);
   }catch(e){
     stopCameraStream();
     closeCameraCapture();
@@ -587,39 +588,27 @@ async function openCameraCapture(){
   }
 }
 
-function setupCameraZoom(video, track){
-  zoomState = { mode:'digital', min:1, max:3, value:1, track };
+function setupCameraZoom(video){
+  zoomState = { min:1, max:3, value:1 };
   const slider = document.getElementById('camZoom');
-
-  // Prefer real hardware/optical zoom when the device's camera exposes it.
-  try{
-    const caps = track.getCapabilities ? track.getCapabilities() : null;
-    if(caps && caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number'){
-      zoomState.mode = 'hardware';
-      zoomState.min = caps.zoom.min;
-      zoomState.max = caps.zoom.max;
-      zoomState.value = (track.getSettings && track.getSettings().zoom) || caps.zoom.min;
-      slider.min = caps.zoom.min;
-      slider.max = caps.zoom.max;
-      slider.step = (caps.zoom.max - caps.zoom.min) / 100 || 0.1;
-      slider.value = zoomState.value;
-    }
-  }catch(e){ /* fall through to digital zoom */ }
 
   function applyZoom(val){
     val = Math.min(zoomState.max, Math.max(zoomState.min, val));
     zoomState.value = val;
-    if(zoomState.mode === 'hardware'){
-      track.applyConstraints({advanced:[{zoom: val}]}).catch(()=>{});
-    } else {
-      // Digital fallback: visually scale the video; snapCameraPhoto crops to match.
-      video.style.transform = `scale(${val})`;
-    }
+    // Scaling the <video> element itself with CSS, inside the stage's overflow:hidden box,
+    // is what actually makes the preview visibly zoom in — and snapCameraPhoto crops the
+    // canvas draw by this exact same value, so the saved photo matches what was on screen.
+    video.style.transform = `scale(${val})`;
+    slider.value = val;
   }
 
   slider.oninput = (e)=> applyZoom(parseFloat(e.target.value));
 
-  // Pinch-to-zoom directly on the video, in addition to the slider.
+  // Pinch-to-zoom directly on the video, in addition to the slider. touch-action:none on the
+  // stage (set in its own style, above) stops the phone's own native page-zoom gesture from
+  // intercepting a two-finger touch before this handler ever sees it — without that, pinching
+  // can silently zoom the whole page instead of the video, which looks exactly like "zoom
+  // doesn't do anything".
   let pinchStartDist = null, pinchStartZoom = 1;
   const stage = document.getElementById('camStage');
   function touchDist(touches){
@@ -629,17 +618,16 @@ function setupCameraZoom(video, track){
   }
   stage.addEventListener('touchstart', (e)=>{
     if(e.touches.length === 2){
+      e.preventDefault();
       pinchStartDist = touchDist(e.touches);
       pinchStartZoom = zoomState.value;
     }
-  }, {passive:true});
+  }, {passive:false});
   stage.addEventListener('touchmove', (e)=>{
     if(e.touches.length === 2 && pinchStartDist){
       e.preventDefault();
       const scale = touchDist(e.touches) / pinchStartDist;
-      const val = pinchStartZoom * scale;
-      applyZoom(val);
-      slider.value = val;
+      applyZoom(pinchStartZoom * scale);
     }
   }, {passive:false});
   stage.addEventListener('touchend', ()=>{ pinchStartDist = null; });
@@ -663,7 +651,7 @@ function snapCameraPhoto(video){
   }
   let sx = (vw - coverW) / 2, sy = (vh - coverH) / 2, sw = coverW, sh = coverH;
 
-  if(zoomState.mode === 'digital' && zoomState.value > 1){
+  if(zoomState.value > 1){
     const zw = sw / zoomState.value, zh = sh / zoomState.value;
     sx = sx + (sw - zw) / 2;
     sy = sy + (sh - zh) / 2;
