@@ -857,9 +857,14 @@ function parseMrzNameLine(l){
   }
   // Fall back to treating ANY run of one-or-more "<" as a word boundary, tolerant of a dropped
   // chevron. Single-character fragments are dropped — a lone stray letter is almost always a
-  // misread chevron, not a real initial. Capped at 4 words: a genuine name rarely needs more,
-  // so anything beyond that is leftover padding noise that slipped through the length filter.
-  const tokens = cleaned.split(/<+/).filter(t => t.length >= 2).slice(0, 4);
+  // misread chevron, not a real initial. A token made of just one letter repeated (e.g. "LLL")
+  // is dropped too — real testing against an actual card photo showed this is exactly what a
+  // blurry crop edge right at the start of the trailing "<" padding tends to produce; no real
+  // given name is a single letter repeated. Capped at 4 words: a genuine name rarely needs
+  // more, so anything beyond that is leftover padding noise that slipped through these filters.
+  const tokens = cleaned.split(/<+/)
+    .filter(t => t.length >= 2 && new Set(t).size > 1)
+    .slice(0, 4);
   if(tokens.length < 2) return null;
   return {
     lastName: tokens[0],
