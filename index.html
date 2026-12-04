@@ -761,23 +761,62 @@ function extractNameTokens(line, maxWords){
 // English and French labels are checked first since those are the two languages that
 // matter most here, with a few other European languages kept as well since Swiss IDs
 // print in four languages and this costs nothing extra to check.
+// MRZ (machine-readable zone) names are printed in a fixed-width OCR-optimised font and are
+// extremely reliable to read — but ICAO's own transliteration rules for the MRZ strip accents
+// and diacritics (e.g. "DEMÉAUTIS" becomes "DEMEAUTIS", "Ñ" becomes "N"), and can abbreviate an
+// over-long name. So it's a great source when it's the ONLY name on the document (scanning just
+// the back of a card, or a passport's machine-readable strip on its own) but a worse source than
+// the printed field when both are visible, since it would silently throw away real accents the
+// person is relying on being exact. It's tried as a FALLBACK after the labelled fields below, not
+// before them, for exactly that reason — it still fully covers a back-of-card/MRZ-only scan,
+// since in that case the label-based pass simply finds nothing and leaves the fields open for it.
+function mrzGuess(lines){
+  const guess = {lastName:'', firstName:''};
+  const mrzLines = lines
+    .map(l => l.replace(/\s/g,''))
+    .filter(l => /^[A-Z0-9<]{25,}$/.test(l));
+  if(!mrzLines.length) return guess;
+
+  // Two different ICAO MRZ layouts matter here, and picking the wrong line's text as "the
+  // name" is worse than finding nothing — it silently fills the field with a document number
+  // or a date instead. TD3 (passports): 2 lines of 44 chars, name on the FIRST line after a
+  // 5-char document-type+country prefix, e.g. "P<CHEMUSTERMANN<<ANNA<MARIA<<<<...". TD1 (the
+  // 3-line strip on the BACK of most ID cards, incl. Swiss and French ones): 3 lines of 30
+  // chars, name is the WHOLE of the THIRD line, e.g. "MUSTERMANN<<ANNA<MARIA<<<<<<<<<<<<<<<".
+  // Telling them apart by each candidate line's length (rather than just grabbing the first
+  // matching line, whatever it actually contains) is what keeps a TD1 scan from misreading its
+  // document-number line as the name.
+  const td1 = mrzLines.filter(l => l.length >= 28 && l.length <= 32); // 3 lines of 30 chars
+  const td3 = mrzLines.filter(l => l.length >= 42 && l.length <= 46); // 2 lines of 44 chars
+
+  let nameLine = null;
+  if(td1.length >= 3){
+    nameLine = td1[2];
+  } else if(td3.length >= 1){
+    nameLine = /^[A-Z]<[A-Z]{3}/.test(td3[0]) ? td3[0].slice(5) : td3[0];
+  }
+  if(!nameLine || !nameLine.includes('<<')) return guess;
+
+  const parts = nameLine.split('<<').map(p => p.replace(/<+$/,'')).filter(Boolean);
+  if(parts.length >= 2){
+    guess.lastName = parts[0].replace(/</g,' ').trim();
+    guess.firstName = parts[1].replace(/</g,' ').trim();
+  }
+  return guess;
+}
+
+function looksLikeLabelLine(l){
+  // Reuses the same stopword list as extractNameTokens, so "is this a label/header line"
+  // and "what counts as noise within a line" stay in sync with each other.
+  const tokens = (l.match(/[A-Za-zÀ-ÿ]{2,}/g) || []).map(t=>t.toLowerCase());
+  return tokens.some(t => NAME_TOKEN_STOPWORDS.has(t));
+}
+
 function guessFieldsFromText(text){
   const lines = text.split('\n').map(l=>l.trim()).filter(Boolean);
   const guess = {lastName:'', firstName:''};
 
-  // ---------- 1) MRZ (passports): one or two long lines of A-Z0-9< ----------
-  const mrzLines = lines.filter(l => /^[A-Z0-9<]{25,}$/.test(l.replace(/\s/g,'')));
-  if(mrzLines.length){
-    const clean = mrzLines[0].replace(/\s/g,'');
-    const body = /^[A-Z]<[A-Z]{3}/.test(clean) ? clean.slice(5) : clean;
-    const parts = body.split('<<').filter(Boolean);
-    if(parts.length >= 2){
-      guess.lastName = parts[0].replace(/</g,' ').trim();
-      guess.firstName = parts[1].replace(/</g,' ').trim();
-    }
-  }
-
-  // ---------- 2) Label-based layout (most European ID cards: a label line, then the value on the next line) ----------
+  // ---------- 1) Label-based layout (most European ID cards: a label line, then the value on the next line) ----------
   // English and French first (the ones that matter most), then German/Italian/Spanish as extras.
   const LABELS = {
     lastName: /\b(surname|last name|\bnom\b|nom de famille|cognome|apellido|nachname)\b/i,
@@ -825,6 +864,14 @@ function guessFieldsFromText(text){
   if(!guess.firstName){
     const v = findLabelValue(LABELS.firstName, 2);
     if(v) guess.firstName = v;
+  }
+
+  // ---------- 2) MRZ fallback: only for whichever field the labelled fields above missed ----------
+  // (e.g. the photo only shows the back of the card / the passport's machine-readable strip).
+  if(!guess.lastName || !guess.firstName){
+    const mrz = mrzGuess(lines);
+    if(!guess.lastName && mrz.lastName) guess.lastName = mrz.lastName;
+    if(!guess.firstName && mrz.firstName) guess.firstName = mrz.firstName;
   }
 
   // ---------- 3) Fallback: first "Title Case Title Case" line anywhere on the card ----------
