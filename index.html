@@ -926,6 +926,33 @@ function flattenBlocksToWords(blocks){
   return words;
 }
 
+// Tesseract's own line segmentation (block → paragraph → line → word) is far more reliable
+// than re-deriving "rows" ourselves from word y-coordinates — which matters most on an MRZ
+// strip, where the 3 lines sit very close together and a y-gap re-clustering can accidentally
+// merge two of them into one, especially given OCR noise. Using Tesseract's own lines directly
+// for MRZ detection avoids that failure mode entirely, since Tesseract already had to separate
+// the lines correctly in order to read each one's text in the first place.
+function flattenBlocksToLines(blocks){
+  const lines = [];
+  for(const block of (blocks||[])){
+    for(const para of (block.paragraphs||[])){
+      for(const line of (para.lines||[])){
+        const words = (line.words||[]).filter(w => w && w.bbox);
+        if(!words.length) continue;
+        const text = words.map(w => w.text).join('');
+        const box = line.bbox || {
+          x0: Math.min(...words.map(w=>w.bbox.x0)),
+          y0: Math.min(...words.map(w=>w.bbox.y0)),
+          x1: Math.max(...words.map(w=>w.bbox.x1)),
+          y1: Math.max(...words.map(w=>w.bbox.y1)),
+        };
+        lines.push({ text, x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 });
+      }
+    }
+  }
+  return lines;
+}
+
 function clusterRows(words, gapPx){
   const pts = words.map(w => ({...w, yc:(w.y0+w.y1)/2})).sort((a,b)=>a.yc-b.yc);
   const rows = [];
@@ -964,7 +991,7 @@ const WORD_LABELS = {
   firstName: /^(given|forename|pr[ée]nom\(?s?\)?|vorname\(?n?\)?|nome\(?i?\)?)$/i,
 };
 
-function guessFieldsFromWords(allWords){
+function guessFieldsFromWords(allWords, ocrLines){
   const words = allWords.filter(w => w.text && /[A-Za-z0-9]/.test(w.text) && w.conf >= 30);
   if(!words.length) return null;
   const rows = clusterRows(words, 15);
@@ -996,20 +1023,30 @@ function guessFieldsFromWords(allWords){
   // way it does for a labelled front-of-card row, which real testing showed matters just as
   // much here: the MRZ's tiny monospace text is exactly where generic OCR drops or swaps a
   // character (an "M" read as "N", a thin "I" dropped entirely).
-  let bestMrzRow = null, bestMrzLetters = 0;
-  for(const row of rows){
-    const joined = row.words.map(w => w.text).join('').replace(/\s/g,'').toUpperCase();
+  //
+  // This uses Tesseract's OWN line segmentation (passed in as ocrLines) rather than the
+  // y-gap row-reclustering above: the MRZ's 3 lines sit extremely close together, and a real
+  // test showed that re-deriving rows from word y-coordinates can merge two of those lines
+  // into one, which then reads as garbage once cropped and re-OCR'd as "a single line".
+  // Tesseract already had to keep the lines apart correctly to read each one's text in the
+  // first place, so trusting its own line boxes instead avoids that failure mode. Falling
+  // back to our own row-clustering only if the caller didn't supply Tesseract's lines.
+  const mrzCandidates = (ocrLines && ocrLines.length)
+    ? ocrLines.map(l => ({ text: l.text, box: {x0:l.x0,y0:l.y0,x1:l.x1,y1:l.y1} }))
+    : rows.map(r => ({ text: r.words.map(w=>w.text).join(''), box: rowBBox(r) }));
+  let bestMrz = null, bestMrzLetters = 0;
+  for(const cand of mrzCandidates){
+    const joined = cand.text.replace(/\s/g,'').toUpperCase();
     if(!looksLikeMrzNameLine(joined)) continue;
     const letters = (joined.match(/[A-Z]/g) || []).length;
-    if(letters > bestMrzLetters){ bestMrzLetters = letters; bestMrzRow = row; }
+    if(letters > bestMrzLetters){ bestMrzLetters = letters; bestMrz = { joined, box: cand.box }; }
   }
-  if(bestMrzRow){
-    const joined = bestMrzRow.words.map(w => w.text).join('').replace(/\s/g,'').toUpperCase();
-    const parsed = parseMrzNameLine(joined);
+  if(bestMrz){
+    const parsed = parseMrzNameLine(bestMrz.joined);
     if(parsed){
       guess.mrzLastName = parsed.lastName;
       guess.mrzFirstName = parsed.firstName;
-      guess.mrzBox = rowBBox(bestMrzRow);
+      guess.mrzBox = bestMrz.box;
     }
   }
   return guess;
@@ -1072,6 +1109,25 @@ function cleanFocusedResult(text){
   const letters = (cleaned.match(/[A-Za-zÀ-ÿ]/g) || []).length;
   if(letters < 2) return '';
   return cleaned;
+}
+
+// A focused, zoomed-in re-read should only ever REFINE the coarse whole-card guess, never
+// replace it with something unrelated — if the crop region was wrong (a merged row, a stray
+// icon, a blank strip) the re-read can come back as confident-looking nonsense ("CCCCCLLLL")
+// that has nothing to do with the real name. Comparing letter-for-letter overlap against the
+// coarse guess catches that: a genuine correction (a swapped or added/dropped letter or two)
+// keeps most of its characters in common with the original; a bad crop usually doesn't.
+function roughlyMatches(refined, coarse){
+  if(!refined || !coarse) return false;
+  const a = refined.toUpperCase().replace(/[^A-ZÀ-ÿ]/g,'');
+  const b = coarse.toUpperCase().replace(/[^A-ZÀ-ÿ]/g,'');
+  if(!a || !b) return false;
+  if(Math.abs(a.length - b.length) > Math.max(2, Math.ceil(b.length * 0.4))) return false;
+  const counts = {};
+  for(const c of b) counts[c] = (counts[c]||0) + 1;
+  let overlap = 0;
+  for(const c of a){ if(counts[c] > 0){ overlap++; counts[c]--; } }
+  return overlap / Math.max(a.length, b.length) >= 0.5;
 }
 
 async function refineNameRegions(worker, processedDataUrl, boxes){
@@ -1209,7 +1265,8 @@ async function runOCR(dataUrl){
     // since it's the most reliable signal when present (passports, some national ID card backs).
     const textGuess = guessFieldsFromText(text);
     const words = flattenBlocksToWords(blocks);
-    const wordGuess = words.length ? guessFieldsFromWords(words) : null;
+    const ocrLines = flattenBlocksToLines(blocks);
+    const wordGuess = words.length ? guessFieldsFromWords(words, ocrLines) : null;
 
     // Prefer the word/position-based guess (handles label+value layouts correctly). If it
     // found at least one field, only borrow the other from the text-based guess when that
@@ -1246,7 +1303,16 @@ async function runOCR(dataUrl){
       if(wordGuess && wordGuess.mrzBox){
         try{
           const refinedMrz = await timeoutGuard(refineMrzRegion(worker, processed, wordGuess.mrzBox));
-          if(refinedMrz){ g.lastName = refinedMrz.lastName; g.firstName = refinedMrz.firstName; }
+          // Only accept the zoomed-in re-read if it's still recognizably the same name as the
+          // coarse guess (when there was one) — a bad crop (a merged row, a stray icon) can
+          // come back as confident nonsense, and that must never be allowed to replace a
+          // decent coarse reading. With no coarse value to compare against, there's nothing
+          // at risk of being overwritten, so the refined value is used as-is.
+          if(refinedMrz
+            && (!g.lastName || roughlyMatches(refinedMrz.lastName, g.lastName))
+            && (!g.firstName || roughlyMatches(refinedMrz.firstName, g.firstName))){
+            g.lastName = refinedMrz.lastName; g.firstName = refinedMrz.firstName;
+          }
         }catch(e){
           // Timed out or failed — keep the coarse MRZ reading from above, which already worked.
         }
@@ -1258,8 +1324,8 @@ async function runOCR(dataUrl){
       if(Object.keys(boxes).length){
         try{
           const refined = await timeoutGuard(refineNameRegions(worker, processed, boxes));
-          if(refined.lastName) g.lastName = refined.lastName;
-          if(refined.firstName) g.firstName = refined.firstName;
+          if(refined.lastName && (!g.lastName || roughlyMatches(refined.lastName, g.lastName))) g.lastName = refined.lastName;
+          if(refined.firstName && (!g.firstName || roughlyMatches(refined.firstName, g.firstName))) g.firstName = refined.firstName;
         }catch(e){
           // Timed out or failed — keep the whole-card guess from above, which already worked.
         }
