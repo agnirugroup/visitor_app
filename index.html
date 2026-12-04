@@ -790,7 +790,7 @@ function guessFieldsFromText(text){
   }
 
   if(!guess.lastName){
-    const v = findLabelValue(LABELS.lastName, 1);
+    const v = findLabelValue(LABELS.lastName, 2); // many surnames are two words
     if(v) guess.lastName = v;
   }
   if(!guess.firstName){
@@ -807,6 +807,10 @@ function guessFieldsFromText(text){
       const bits = nameLine.split(' ');
       guess.firstName = bits[0];
       guess.lastName = bits.slice(1).join(' ');
+      // Flag this pair as a rough joint guess (not label-matched), so the caller can avoid
+      // combining just one half of it with a more reliable value found by another method —
+      // that mismatch is what previously caused a split surname across both fields.
+      guess.viaFallback = true;
     }
   }
   return guess;
@@ -881,7 +885,7 @@ function guessFieldsFromWords(allWords){
 
   const lastNameLabel = findLabelRow(WORD_LABELS.lastName);
   if(lastNameLabel && rows[lastNameLabel.rowIndex+1]){
-    guess.lastName = bestTokensFromRow(rows[lastNameLabel.rowIndex+1], 1);
+    guess.lastName = bestTokensFromRow(rows[lastNameLabel.rowIndex+1], 2); // many surnames are two words
   }
   const firstNameLabel = findLabelRow(WORD_LABELS.firstName);
   if(firstNameLabel && rows[firstNameLabel.rowIndex+1]){
@@ -982,13 +986,21 @@ async function runOCR(dataUrl){
     const words = flattenBlocksToWords(blocks);
     const wordGuess = words.length ? guessFieldsFromWords(words) : null;
 
-    // Prefer the word/position-based guess (handles label+value layouts correctly), but
-    // keep whichever field it didn't fill from the text-based guess — e.g. an MRZ-derived
-    // last name when the label-row layout wasn't found for some reason.
-    const g = {
-      lastName: (wordGuess && wordGuess.lastName) || textGuess.lastName,
-      firstName: (wordGuess && wordGuess.firstName) || textGuess.firstName,
-    };
+    // Prefer the word/position-based guess (handles label+value layouts correctly). If it
+    // found at least one field, only borrow the other from the text-based guess when that
+    // text-based value came from genuine label matching — never from its last-resort
+    // "two title-case words" fallback, since that fallback produces both fields as a single
+    // joint guess and using just one half of it (while discarding the other half in favor of
+    // the word-based value) is exactly what caused a two-word surname to get split across
+    // both fields with the real first name never making it in.
+    const g = { lastName:'', firstName:'' };
+    if(wordGuess && (wordGuess.lastName || wordGuess.firstName)){
+      g.lastName = wordGuess.lastName || (!textGuess.viaFallback && textGuess.lastName) || '';
+      g.firstName = wordGuess.firstName || (!textGuess.viaFallback && textGuess.firstName) || '';
+    } else {
+      g.lastName = textGuess.lastName;
+      g.firstName = textGuess.firstName;
+    }
     wizard.ocrGuess = g;
     const foundSomething = g.firstName || g.lastName;
     wizard.ocrRunning = false;
