@@ -724,6 +724,36 @@ function warmOcrWorker(){
   return ocrWorkerPromise;
 }
 
+// ID cards print a security pattern behind the text, which OCR often reads as extra junk
+// characters mixed into the SAME line/word run as the real name (e.g. "Ee / Grinmana = C="),
+// and bilingual labels ("NOM / Surname VALUE") put a leftover label word right next to the
+// real value. One shared filter handles both, for the text-based AND word-based extractors:
+// pull out alphabetic runs of at least 3 letters (shorter runs are almost always OCR noise —
+// "Ee", "Num", single stray letters from the card's background pattern — real given/family
+// names are essentially never 1-2 letters), drop every known field/label/header word (in
+// whichever language), and treat what's left as the candidate value. If nothing's left, the
+// line was pure noise or pure label — the caller moves on to the next candidate line.
+const NAME_TOKEN_STOPWORDS = new Set([
+  'surname','name','nom','num','numero','numéro','nummer','given','names','prenom','prénom',
+  'prénoms','prenoms','forename','vorname','nome','cognome','apellido','nachname','usage',
+  'card','identity','identité','carte','nationale','national','republique','république',
+  'republic','bundesrepublik','deutschland','italiana','repubblica','espana','españa','reino',
+  'schweiz','suisse','svizzera','svizra','switzerland','switzer','france','francaise',
+  'française','sex','sexe','sesso','sexo','geschlecht','date','birth','naissance','nascita',
+  'nacimiento','geburtsdatum','expiry','expiration','scadenza','caducidad','validity','gultig',
+  'gültig','bis','echeance','échéance','nationality','nationalite','nationalité','nazionalita',
+  'nazionalità','nacionalidad','staatsangehorigkeit','height','taille','altezza','estatura',
+  'groesse','größe',
+]);
+function extractNameTokens(line, maxWords){
+  const tokens = (line.match(/[A-Za-zÀ-ÿ]{3,}/g) || [])
+    .filter(t => !NAME_TOKEN_STOPWORDS.has(t.toLowerCase()));
+  if(!tokens.length) return '';
+  const sorted = [...tokens].sort((a,b)=>b.length-a.length).slice(0, maxWords);
+  const keep = new Set(sorted);
+  return tokens.filter(t=>keep.has(t)).join(' ');
+}
+
 // Focused purely on last name / first name — that's the one thing that has to be right.
 // English and French labels are checked first since those are the two languages that
 // matter most here, with a few other European languages kept as well since Swiss IDs
@@ -747,40 +777,36 @@ function guessFieldsFromText(text){
   // ---------- 2) Label-based layout (most European ID cards: a label line, then the value on the next line) ----------
   // English and French first (the ones that matter most), then German/Italian/Spanish as extras.
   const LABELS = {
-    lastName: /\b(surname|last name|name|nom(?:\s*\/|\s*,|$)|nom de famille|cognome|apellido|nachname)\b/i,
+    lastName: /\b(surname|last name|\bnom\b|nom de famille|cognome|apellido|nachname)\b/i,
     firstName: /\b(given names?|first names?|forename|pr[ée]nom\(?s?\)?|vorname\(?n?\)?|nome\(?i?\)?)\b/i,
   };
-  const looksLikeLabelLine = (l) => /[•·]/.test(l) ||
-    /\b(nom|cognome|prenom|pr[ée]nom|vorname|surname|given|nationalit|naissance|geburtsdatum|date of birth|date d.expiration|date of expiry)\b/i.test(l);
-
-  // ID cards print a security pattern behind the text, which OCR often reads as extra
-  // junk characters mixed into the SAME line as the real name (e.g. "Ee / Grinmana = C=")
-  // rather than cleanly on their own. Requiring a whole line to be clean letters-only
-  // throws the real value out along with the noise — instead, pull out the longest
-  // alphabetic run(s) from the line and judge just those, ignoring stray symbols/digits
-  // around them. This is the same idea the word-position extractor already uses.
-  function extractNameTokens(line, maxWords){
-    const tokens = (line.match(/[A-Za-zÀ-ÿ]{2,}/g) || []);
-    if(!tokens.length) return '';
-    const sorted = [...tokens].sort((a,b)=>b.length-a.length).slice(0, maxWords);
-    const keep = new Set(sorted);
-    return tokens.filter(t=>keep.has(t)).join(' ');
-  }
+  // extractNameTokens and its stopword list are defined once, above, and shared with the
+  // word-position-based extractor (bestTokensFromRow) so both apply the same noise/label
+  // filtering rules.
 
   function findLabelValue(re, maxWords){
     for(let i=0;i<lines.length;i++){
-      if(re.test(lines[i])){
+      const m = re.exec(lines[i]);
+      if(m){
         const afterColon = lines[i].split(/[:：]/)[1];
-        if(afterColon && afterColon.trim() && !looksLikeLabelLine(afterColon)){
+        if(afterColon && afterColon.trim()){
           const v = extractNameTokens(afterColon, maxWords);
+          if(v) return v;
+        }
+        // Some formats (e.g. France's 2021 biometric ID card) print the label and value on
+        // the same line with no colon at all, like "NOM / Surname DEMÉAUTIS" — try whatever
+        // follows the matched label text on that same line before moving to other lines.
+        const sameLineRest = lines[i].slice(m.index + m[0].length);
+        if(sameLineRest.trim()){
+          const v = extractNameTokens(sameLineRest, maxWords);
           if(v) return v;
         }
         // Look a few lines ahead rather than stopping at the first one: the real value
         // isn't always immediately below the label (an extra noise-only line sometimes
-        // sits in between), so skip any line that's itself another label or yields no
-        // plausible name-like text, rather than accepting whatever line comes first.
+        // sits in between), so skip any line that yields nothing after filtering, rather
+        // than accepting whatever line comes first.
         for(let j=i+1;j<Math.min(i+5, lines.length);j++){
-          if(!lines[j] || looksLikeLabelLine(lines[j])) continue;
+          if(!lines[j]) continue;
           const v = extractNameTokens(lines[j], maxWords);
           if(v) return v;
         }
@@ -855,11 +881,18 @@ function clusterRows(words, gapPx){
 }
 
 function bestTokensFromRow(row, maxWords){
-  const tokens = row.words.map(w => w.text.match(/[A-Za-zÀ-ÿ]{2,}/g)).filter(Boolean).flat();
-  if(!tokens.length) return '';
-  const sorted = [...tokens].sort((a,b)=>b.length-a.length).slice(0, maxWords);
-  const keep = new Set(sorted);
-  return tokens.filter(t=>keep.has(t)).join(' ');
+  const text = row.words.map(w => w.text).join(' ');
+  return extractNameTokens(text, maxWords);
+}
+
+function rowBBox(row){
+  if(!row || !row.words || !row.words.length) return null;
+  return {
+    x0: Math.min(...row.words.map(w=>w.x0)),
+    y0: Math.min(...row.words.map(w=>w.y0)),
+    x1: Math.max(...row.words.map(w=>w.x1)),
+    y1: Math.max(...row.words.map(w=>w.y1)),
+  };
 }
 
 // English and French checked first (what matters most for this use case); German/Italian/
@@ -885,13 +918,100 @@ function guessFieldsFromWords(allWords){
 
   const lastNameLabel = findLabelRow(WORD_LABELS.lastName);
   if(lastNameLabel && rows[lastNameLabel.rowIndex+1]){
-    guess.lastName = bestTokensFromRow(rows[lastNameLabel.rowIndex+1], 2); // many surnames are two words
+    const valueRow = rows[lastNameLabel.rowIndex+1];
+    guess.lastName = bestTokensFromRow(valueRow, 2); // many surnames are two words
+    guess.lastNameBox = rowBBox(valueRow); // kept so the caller can re-OCR just this row at high zoom
   }
   const firstNameLabel = findLabelRow(WORD_LABELS.firstName);
   if(firstNameLabel && rows[firstNameLabel.rowIndex+1]){
-    guess.firstName = bestTokensFromRow(rows[firstNameLabel.rowIndex+1], 2);
+    const valueRow = rows[firstNameLabel.rowIndex+1];
+    guess.firstName = bestTokensFromRow(valueRow, 2);
+    guess.firstNameBox = rowBBox(valueRow);
   }
   return guess;
+}
+
+// Reading the whole card at once keeps every name character small and surrounded by the
+// card's background security pattern, which is exactly where OCR misreads single letters
+// (an 'n' for an 'm', an 'i' for a 'l'). Once we know roughly where the name sits (from the
+// row position above), crop just that strip, blow it up several times larger, and run OCR on
+// it alone — reading the name "character by character" at high zoom, the way a person would
+// when a card is hard to read, rather than skimming the whole document in one pass. This is
+// tried for whichever of lastName/firstName we have a box for, and only replaces the coarse
+// guess when the result still looks like a plausible run of letters.
+function cropAndUpscaleRegion(img, box, canvasW, canvasH){
+  const padX = Math.max(6, (box.x1-box.x0) * 0.04);
+  const padY = Math.max(6, (box.y1-box.y0) * 0.35); // generous vertical pad: row clustering is approximate
+  const sx = Math.max(0, box.x0 - padX);
+  const sy = Math.max(0, box.y0 - padY);
+  const sw = Math.min(canvasW, box.x1 + padX) - sx;
+  const sh = Math.min(canvasH, box.y1 + padY) - sy;
+  if(sw <= 0 || sh <= 0) return null;
+  const targetH = 140; // tall enough that Tesseract sees large, clean glyphs
+  const scale = targetH / sh;
+  const dw = Math.max(1, Math.round(sw * scale));
+  const dh = Math.max(1, Math.round(sh * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = dw; canvas.height = dh;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+  const imgData = ctx.getImageData(0, 0, dw, dh);
+  const d = imgData.data;
+  for(let i=0;i<d.length;i+=4){
+    const gray = 0.299*d[i] + 0.587*d[i+1] + 0.114*d[i+2];
+    const boosted = Math.min(255, Math.max(0, (gray-128)*1.45 + 128));
+    d[i] = d[i+1] = d[i+2] = boosted;
+  }
+  ctx.putImageData(imgData, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+function loadImageEl(dataUrl){
+  return new Promise((resolve, reject)=>{
+    const img = new Image();
+    img.onload = ()=> resolve(img);
+    img.onerror = reject;
+    img.src = dataUrl;
+  });
+}
+
+const NAME_WHITELIST = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+  + "ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝàáâãäåæçèéêëìíîïðñòóôõöøùúûüýÿ "
+  + "'-";
+
+// Cleans a focused single-line recognition result down to letters/spaces/hyphens/apostrophes
+// only, since a tight crop can still pick up a stray border or security-pattern fragment.
+function cleanFocusedResult(text){
+  const cleaned = (text || '').replace(/[^A-Za-zÀ-ÿ'\- ]/g, ' ').replace(/\s+/g,' ').trim();
+  const letters = (cleaned.match(/[A-Za-zÀ-ÿ]/g) || []).length;
+  if(letters < 2) return '';
+  return cleaned;
+}
+
+async function refineNameRegions(worker, processedDataUrl, boxes){
+  const out = {};
+  let img;
+  try{ img = await loadImageEl(processedDataUrl); }catch(e){ return out; }
+  const prevParams = { tessedit_pageseg_mode: '6', tessedit_char_whitelist: '' };
+  try{
+    for(const field of ['lastName','firstName']){
+      const box = boxes[field];
+      if(!box) continue;
+      const cropped = cropAndUpscaleRegion(img, box, img.width, img.height);
+      if(!cropped) continue;
+      await worker.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: NAME_WHITELIST });
+      const res = await worker.recognize(cropped);
+      const cleaned = cleanFocusedResult(res && res.data ? res.data.text : '');
+      if(cleaned) out[field] = cleaned;
+    }
+  }catch(e){
+    // A failed focused pass just means we keep the coarser whole-card guess — not fatal.
+  }finally{
+    try{ await worker.setParameters(prevParams); }catch(e){}
+  }
+  return out;
 }
 
 function preprocessForOCR(dataUrl){
@@ -974,8 +1094,6 @@ async function runOCR(dataUrl){
     if(statusEl()) statusEl().textContent = 'Loading reader… (first scan can take 15–30s, then it’s instant)';
     const worker = await timeoutGuard(warmOcrWorker());
     const result = await timeoutGuard(worker.recognize(processed, {}, { blocks: true }));
-    clearInterval(pollTimer);
-    clearTimeout(timeoutId);
     const text = result && result.data ? result.data.text : '';
     const blocks = result && result.data ? result.data.blocks : null;
     wizard.ocrText = text;
@@ -1001,6 +1119,27 @@ async function runOCR(dataUrl){
       g.lastName = textGuess.lastName;
       g.firstName = textGuess.firstName;
     }
+
+    // Second pass: now that we roughly know where each name sits on the card (from the word
+    // positions above), zoom into just that row and read it again on its own — much more
+    // accurate per-character than reading the whole card in one shot, since the name is no
+    // longer small and crowded against the background security pattern. Only overrides the
+    // coarse guess when this focused read still looks like a plausible name.
+    if(statusEl()) statusEl().textContent = 'Double-checking the name, letter by letter…';
+    const boxes = {};
+    if(wordGuess && wordGuess.lastNameBox) boxes.lastName = wordGuess.lastNameBox;
+    if(wordGuess && wordGuess.firstNameBox) boxes.firstName = wordGuess.firstNameBox;
+    if(Object.keys(boxes).length){
+      try{
+        const refined = await timeoutGuard(refineNameRegions(worker, processed, boxes));
+        if(refined.lastName) g.lastName = refined.lastName;
+        if(refined.firstName) g.firstName = refined.firstName;
+      }catch(e){
+        // Timed out or failed — keep the whole-card guess from above, which already worked.
+      }
+    }
+    clearInterval(pollTimer);
+    clearTimeout(timeoutId);
     wizard.ocrGuess = g;
     const foundSomething = g.firstName || g.lastName;
     wizard.ocrRunning = false;
