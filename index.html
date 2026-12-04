@@ -753,17 +753,36 @@ function guessFieldsFromText(text){
   const looksLikeLabelLine = (l) => /[•·]/.test(l) ||
     /\b(nom|cognome|prenom|pr[ée]nom|vorname|surname|given|nationalit|naissance|geburtsdatum|date of birth|date d.expiration|date of expiry)\b/i.test(l);
 
-  function findLabelValue(re){
+  // ID cards print a security pattern behind the text, which OCR often reads as extra
+  // junk characters mixed into the SAME line as the real name (e.g. "Ee / Grinmana = C=")
+  // rather than cleanly on their own. Requiring a whole line to be clean letters-only
+  // throws the real value out along with the noise — instead, pull out the longest
+  // alphabetic run(s) from the line and judge just those, ignoring stray symbols/digits
+  // around them. This is the same idea the word-position extractor already uses.
+  function extractNameTokens(line, maxWords){
+    const tokens = (line.match(/[A-Za-zÀ-ÿ]{2,}/g) || []);
+    if(!tokens.length) return '';
+    const sorted = [...tokens].sort((a,b)=>b.length-a.length).slice(0, maxWords);
+    const keep = new Set(sorted);
+    return tokens.filter(t=>keep.has(t)).join(' ');
+  }
+
+  function findLabelValue(re, maxWords){
     for(let i=0;i<lines.length;i++){
       if(re.test(lines[i])){
         const afterColon = lines[i].split(/[:：]/)[1];
         if(afterColon && afterColon.trim() && !looksLikeLabelLine(afterColon)){
-          return afterColon.trim();
+          const v = extractNameTokens(afterColon, maxWords);
+          if(v) return v;
         }
-        for(let j=i+1;j<Math.min(i+3, lines.length);j++){
-          if(lines[j] && !looksLikeLabelLine(lines[j])){
-            return lines[j];
-          }
+        // Look a few lines ahead rather than stopping at the first one: the real value
+        // isn't always immediately below the label (an extra noise-only line sometimes
+        // sits in between), so skip any line that's itself another label or yields no
+        // plausible name-like text, rather than accepting whatever line comes first.
+        for(let j=i+1;j<Math.min(i+5, lines.length);j++){
+          if(!lines[j] || looksLikeLabelLine(lines[j])) continue;
+          const v = extractNameTokens(lines[j], maxWords);
+          if(v) return v;
         }
       }
     }
@@ -771,17 +790,19 @@ function guessFieldsFromText(text){
   }
 
   if(!guess.lastName){
-    const v = findLabelValue(LABELS.lastName);
-    if(v && /^[A-Za-zÀ-ÿ'\- ]{2,40}$/.test(v)) guess.lastName = v;
+    const v = findLabelValue(LABELS.lastName, 1);
+    if(v) guess.lastName = v;
   }
   if(!guess.firstName){
-    const v = findLabelValue(LABELS.firstName);
-    if(v && /^[A-Za-zÀ-ÿ'\- ]{2,40}$/.test(v)) guess.firstName = v;
+    const v = findLabelValue(LABELS.firstName, 2);
+    if(v) guess.firstName = v;
   }
 
-  // ---------- 3) Fallback: first capitalized two-word line anywhere on the card ----------
+  // ---------- 3) Fallback: first "Title Case Title Case" line anywhere on the card ----------
+  // Requires mixed case (a real printed name, e.g. "Grinman"), not ALL CAPS — which rules
+  // out the country-name header line ("SCHWEIZ SUISSE SVIZZERA...") matching by mistake.
   if(!guess.lastName && !guess.firstName){
-    const nameLine = lines.find(l => /^[A-Z][a-zA-Z]+ [A-Z][a-zA-Z]+/.test(l));
+    const nameLine = lines.find(l => /^[A-Z][a-z]+ [A-Z][a-z]+/.test(l) && !looksLikeLabelLine(l));
     if(nameLine){
       const bits = nameLine.split(' ');
       guess.firstName = bits[0];
