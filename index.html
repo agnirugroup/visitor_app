@@ -370,6 +370,7 @@ function openNewVisitor(){
   // Start downloading the OCR engine/language model now, in the background,
   // so it's likely ready (or further along) by the time a photo is taken.
   try{ warmOcrWorker().catch(()=>{}); }catch(e){}
+  try{ loadMrzLib().catch(()=>{}); }catch(e){}
   document.getElementById('overlayRoot').innerHTML = `
     <div class="overlay" id="wizOverlay">
       <div class="sheet">
@@ -711,6 +712,25 @@ function loadOcrLib(){
   return ocrLibPromise;
 }
 
+// MRZ parsing used to be hand-rolled regex guesswork here, which kept breaking on real-world
+// OCR noise (a dropped/misread "<" shifts everything). Switched to the open-source "mrz"
+// package (ICAO 9303 parser with proper checksum validation, MIT licensed, cheminfo/mrz on
+// GitHub) for the actual field extraction once we have a candidate line — it validates each
+// field independently by its fixed column position, so the name fields still come out right
+// even when the document-number/date lines are garbled. It's ESM-only, loaded here with a
+// dynamic import() (works fine from a classic script) rather than a <script type="module">
+// tag. If the CDN is unreachable, mrzParseFn stays null and the caller falls back to the
+// original regex-based parsing.
+let mrzParseFn = null;
+let mrzLibPromise = null;
+function loadMrzLib(){
+  if(mrzLibPromise) return mrzLibPromise;
+  mrzLibPromise = import('https://cdn.jsdelivr.net/npm/mrz@5.0.2/lib/index.js')
+    .then(mod => { mrzParseFn = mod.parse; return mrzParseFn; })
+    .catch((e) => { mrzParseFn = null; throw e; });
+  return mrzLibPromise;
+}
+
 // A persistent worker, created once and reused for every scan. The very first
 // scan still has to download the OCR engine and its English language model
 // (a couple MB, from jsDelivr) and cache it in the browser, so we kick that
@@ -806,6 +826,15 @@ function looksLikeMrzNameLine(l){
   if(meaningful / l.length < 0.9) return false; // almost entirely letters/filler, not prose or a label
   if((l.match(/</g) || []).length < 2) return false; // real MRZ padding nearly always leaves some "<" behind
   return (l.match(/[A-Z]/g) || []).length >= 4;
+}
+// Same shape of check as looksLikeMrzNameLine, but without requiring 4+ letters — used to find
+// the document-number and birth/expiry-date lines too (mostly digits), so all 3 TD1 lines can
+// be located together and handed to the real MRZ parser below, which needs all three.
+function looksLikeAnyMrzLine(l){
+  if(l.length < 15) return false;
+  const meaningful = (l.match(/[A-Z0-9<]/g) || []).length;
+  if(meaningful / l.length < 0.9) return false;
+  return (l.match(/</g) || []).length >= 2;
 }
 function parseMrzNameLine(l){
   const cleaned = l.replace(/[^A-Z<]/g, ''); // drop any stray OCR noise character still mixed in
@@ -1100,6 +1129,28 @@ function guessFieldsFromWords(allWords, ocrLines){
       guess.mrzBox = bestMrz.box;
     }
   }
+
+  // Also look for the full 3-line TD1 block (document number / birth+expiry / name), not just
+  // the name line alone: the real "mrz" parser below needs all three lines together, since it
+  // validates each field (including the name) by its fixed column position. A card's MRZ strip
+  // is always 3 consecutive, tightly-spaced lines, so among every line that looks MRZ-ish at
+  // all (this time without requiring many letters, since two of the three lines are mostly
+  // digits), find the 3 that sit closest together vertically.
+  if(ocrLines && ocrLines.length >= 3){
+    const anyMrz = ocrLines
+      .map(l => ({ text: l.text, box: {x0:l.x0,y0:l.y0,x1:l.x1,y1:l.y1} }))
+      .filter(c => looksLikeAnyMrzLine(c.text.replace(/\s/g,'').toUpperCase()))
+      .sort((a,b) => a.box.y0 - b.box.y0);
+    if(anyMrz.length >= 3){
+      let bestSpan = Infinity, bestTriple = null;
+      for(let i=0; i+2 < anyMrz.length; i++){
+        const triple = anyMrz.slice(i, i+3);
+        const span = triple[2].box.y1 - triple[0].box.y0;
+        if(span < bestSpan){ bestSpan = span; bestTriple = triple; }
+      }
+      if(bestTriple) guess.mrzBlock = bestTriple;
+    }
+  }
   return guess;
 }
 
@@ -1228,6 +1279,69 @@ async function refineMrzRegion(worker, processedDataUrl, box){
   }
 }
 
+// Re-reads one MRZ line at high zoom with the FULL MRZ character set (letters, digits and
+// "<" — the document-number and birth/expiry lines need digits too, unlike the name-only
+// whitelist above) and returns the raw cleaned text, without parsing it itself. Used to feed
+// all 3 TD1 lines to the real "mrz" parser below.
+async function refineMrzLineRaw(worker, processedDataUrl, box){
+  let img;
+  try{ img = await loadImageEl(processedDataUrl); }catch(e){ return null; }
+  const cropped = cropAndUpscaleRegion(img, box, img.width, img.height);
+  if(!cropped) return null;
+  const prevParams = { tessedit_pageseg_mode: '6', tessedit_char_whitelist: '' };
+  try{
+    await worker.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<' });
+    const res = await worker.recognize(cropped);
+    return ((res && res.data ? res.data.text : '') || '').toUpperCase().replace(/\s/g,'');
+  }catch(e){
+    return null;
+  }finally{
+    try{ await worker.setParameters(prevParams); }catch(e){}
+  }
+}
+
+// The real MRZ parser (see loadMrzLib above) requires each line to be exactly the standard
+// width for its format (30 characters for a TD1 ID card) — real OCR essentially never produces
+// that exactly, so pad short lines with the MRZ's own filler character and trim long ones
+// before handing them over, rather than rejecting a line just for being a character or two off.
+function padMrzLine(l, width){
+  if(l.length >= width) return l.slice(0, width);
+  return l + '<'.repeat(width - l.length);
+}
+
+// Runs all 3 TD1 lines through the real "mrz" package (ICAO 9303 parser with proper
+// checksum/field validation) instead of our own regex guessing, when it loaded successfully.
+// Its lastName/firstName fields have no check digit of their own in the TD1 spec, so they're
+// read straight from their fixed column position regardless of whether the OTHER fields
+// (document number, dates) pass their own checksums — meaning a garbled date line elsewhere
+// doesn't stop the name from coming through correctly.
+//
+// One real limitation found by testing against an actual noisy card photo: the library's own
+// name-field parsing (checked directly in its source) finds the surname/given-name boundary
+// the exact same way our own code originally did — by cutting at the first literal "<<" — so
+// it inherits the same weak point when OCR drops one of the two chevrons: the whole name can
+// fall into the surname field. Our own parseMrzNameLine has a fallback for exactly that case,
+// so when the library's lastName comes back suspiciously long (more words than a real surname
+// usually has — the same tell used in that fallback), the library's result is treated as
+// unreliable here too, and the caller falls back to our own, more tolerant parsing instead.
+function parseMrzBlockWithLibrary(lines){
+  if(!mrzParseFn) return null;
+  try{
+    const padded = lines.map(l => padMrzLine(l, 30)); // TD1: 3 lines of 30 characters
+    const result = mrzParseFn(padded);
+    const lastNameDetail = (result.details||[]).find(d => d.field === 'lastName');
+    const firstNameDetail = (result.details||[]).find(d => d.field === 'firstName');
+    if(lastNameDetail && lastNameDetail.valid && firstNameDetail && firstNameDetail.valid){
+      const lastName = result.fields.lastName, firstName = result.fields.firstName;
+      if(lastName.split(/\s+/).filter(Boolean).length > 3) return null; // likely over-grabbed
+      return { lastName, firstName };
+    }
+    return null;
+  }catch(e){
+    return null;
+  }
+}
+
 function preprocessForOCR(dataUrl){
   return new Promise((resolve)=>{
     try{
@@ -1351,7 +1465,31 @@ async function runOCR(dataUrl){
     // coarse guess when this focused read still looks like a plausible name.
     if(statusEl()) statusEl().textContent = 'Double-checking the name, letter by letter…';
     if(usedMrz){
-      if(wordGuess && wordGuess.mrzBox){
+      // Prefer the real, checksum-validated "mrz" library when it's available and we found
+      // all 3 TD1 lines: re-read each one at high zoom with the full MRZ character set (not
+      // just letters), then let the library extract the name fields by their fixed column
+      // position rather than guessing at where one field ends and the next begins with regex.
+      let usedLibrary = false;
+      if(wordGuess && wordGuess.mrzBlock && wordGuess.mrzBlock.length === 3){
+        try{
+          await timeoutGuard(loadMrzLib());
+        }catch(e){ /* CDN unreachable — fall through to the regex-based path below */ }
+        if(mrzParseFn){
+          try{
+            const rawLines = await timeoutGuard(Promise.all(
+              wordGuess.mrzBlock.map(l => refineMrzLineRaw(worker, processed, l.box))
+            ));
+            if(rawLines.every(l => l)){
+              const viaLibrary = parseMrzBlockWithLibrary(rawLines);
+              if(viaLibrary){
+                g.lastName = viaLibrary.lastName; g.firstName = viaLibrary.firstName;
+                usedLibrary = true;
+              }
+            }
+          }catch(e){ /* timed out or failed — fall through */ }
+        }
+      }
+      if(!usedLibrary && wordGuess && wordGuess.mrzBox){
         try{
           const refinedMrz = await timeoutGuard(refineMrzRegion(worker, processed, wordGuess.mrzBox));
           // Unlike the front-of-card refine below, this isn't compared against the coarse MRZ
