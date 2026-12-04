@@ -726,16 +726,19 @@ function warmOcrWorker(){
 
 // ID cards print a security pattern behind the text, which OCR often reads as extra junk
 // characters mixed into the SAME line/word run as the real name (e.g. "Ee / Grinmana = C="),
-// and bilingual labels ("NOM / Surname VALUE") put a leftover label word right next to the
-// real value. One shared filter handles both, for the text-based AND word-based extractors:
-// pull out alphabetic runs of at least 3 letters (shorter runs are almost always OCR noise —
-// "Ee", "Num", single stray letters from the card's background pattern — real given/family
-// names are essentially never 1-2 letters), drop every known field/label/header word (in
-// whichever language), and treat what's left as the candidate value. If nothing's left, the
-// line was pure noise or pure label — the caller moves on to the next candidate line.
+// and multi-lingual labels (Swiss cards print German/French/Italian/Romansh/English side by
+// side, e.g. "Name Nom Cognome Num Surname" / "Vorname(n) Prénom(s) Nome(i) Prenum(s) Given
+// name(s)") put several leftover label words right next to the real value on the same line.
+// One shared filter handles both, for the text-based AND word-based extractors: pull out
+// alphabetic runs of at least 3 letters (shorter runs are almost always OCR noise — "Ee",
+// "Num", single stray letters from the card's background pattern — real given/family names
+// are essentially never 1-2 letters), drop every known field/label/header word (in whichever
+// language, including the Romansh "Num"/"Prenum(s)" surname/given-name labels), and treat
+// what's left as the candidate value. If nothing's left, the line was pure noise or pure
+// label — the caller moves on to the next candidate line.
 const NAME_TOKEN_STOPWORDS = new Set([
-  'surname','name','nom','num','numero','numéro','nummer','given','names','prenom','prénom',
-  'prénoms','prenoms','forename','vorname','nome','cognome','apellido','nachname','usage',
+  'surname','name','nom','num','numero','numéro','nummer','prenum','given','names','prenom',
+  'prénom','prénoms','prenoms','forename','vorname','nome','cognome','apellido','nachname','usage',
   'card','identity','identité','carte','nationale','national','republique','république',
   'republic','bundesrepublik','deutschland','italiana','repubblica','espana','españa','reino',
   'schweiz','suisse','svizzera','svizra','switzerland','switzer','france','francaise',
