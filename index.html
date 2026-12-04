@@ -266,10 +266,10 @@ function renderHistory(){
   document.getElementById('main').innerHTML = html;
 
   document.getElementById('copyLogBtn').onclick = async ()=>{
-    const rows = [["Last name","First name","Company","Purpose","Host","Date","Check-in","Check-out","Badge","Nationality","DOB"]];
+    const rows = [["Last name","First name","Company","Host","Date","Check-in","Check-out","Badge"]];
     Store.getVisitors().forEach(v=>{
-      rows.push([v.lastName,v.firstName,v.company||'',v.purpose||'',v.host,new Date(v.checkIn).toLocaleDateString(),
-        fmtTime(v.checkIn), v.checkOut?fmtTime(v.checkOut):'', v.badge, v.nationality||'', v.dob||'']);
+      rows.push([v.lastName,v.firstName,v.company||'',v.host,new Date(v.checkIn).toLocaleDateString(),
+        fmtTime(v.checkIn), v.checkOut?fmtTime(v.checkOut):'', v.badge]);
     });
     const csv = rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
     try{
@@ -359,8 +359,8 @@ let wizard = {};
 
 function resetWizard(){
   wizard = {
-    idPhoto:null, lastName:'', firstName:'', dob:'', nationality:'',
-    company:'', purpose:'', host:(Store.getHosts()[0]||''), signature:null, step:1,
+    idPhoto:null, lastName:'', firstName:'',
+    company:'', host:(Store.getHosts()[0]||''), signature:null, step:1,
     ocrRunning:false
   };
 }
@@ -451,10 +451,7 @@ function wireStep(){
     document.getElementById('toSignBtn').onclick = ()=>{
       wizard.lastName = document.getElementById('f_last').value.trim();
       wizard.firstName = document.getElementById('f_first').value.trim();
-      wizard.dob = document.getElementById('f_dob').value;
-      wizard.nationality = document.getElementById('f_nat').value.trim();
       wizard.company = document.getElementById('f_company').value.trim();
-      wizard.purpose = document.getElementById('f_purpose').value.trim();
       wizard.host = document.getElementById('f_host').value;
       if(!wizard.lastName || !wizard.firstName || !wizard.host){
         showToast('Please fill in name and host');
@@ -522,15 +519,20 @@ async function openCameraCapture(){
     if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
       throw new Error('no-media-devices');
     }
+    // No fixed/landscape resolution requested here on purpose: forcing an ideal width/height
+    // that doesn't match the phone's actual (usually portrait) sensor orientation is what was
+    // causing black letterboxing bars around the preview. We let the camera give us whatever
+    // it naturally provides, and handle any aspect mismatch ourselves below with object-fit:cover
+    // against a stage that has a fixed aspect ratio, which crops instead of letterboxing.
     cameraStream = await navigator.mediaDevices.getUserMedia({
-      video:{facingMode:'environment', width:{ideal:1920}, height:{ideal:1080}}, audio:false
+      video:{facingMode:'environment'}, audio:false
     });
     const body = document.getElementById('camBody');
     if(!body){ stopCameraStream(); return; }
     body.innerHTML = `
-      <div id="camStage" style="position:relative;border-radius:12px;overflow:hidden;background:#000;">
+      <div id="camStage" style="position:relative;border-radius:12px;overflow:hidden;background:#000;aspect-ratio:3/4;width:100%;">
         <video id="camVideo" autoplay playsinline muted
-          style="width:100%;display:block;max-height:420px;object-fit:cover;transform-origin:center center;"></video>
+          style="width:100%;height:100%;display:block;object-fit:cover;transform-origin:center center;"></video>
         <div id="camFrame" style="position:absolute;inset:0;pointer-events:none;
             display:flex;align-items:center;justify-content:center;">
           <div id="camCardOutline" style="position:relative;width:84%;
@@ -647,19 +649,30 @@ function snapCameraPhoto(video){
   const canvas = document.createElement('canvas');
   const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
 
-  if(zoomState.mode === 'digital' && zoomState.value > 1){
-    // The preview is CSS-scaled; crop the source rectangle to match what's actually
-    // visible on screen, centered, so the saved photo matches the framed/zoomed view.
-    const cropW = vw / zoomState.value, cropH = vh / zoomState.value;
-    const sx = (vw - cropW) / 2, sy = (vh - cropH) / 2;
-    canvas.width = cropW; canvas.height = cropH;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, cropW, cropH);
+  // The on-screen preview is cropped twice: once by object-fit:cover fitting the camera's
+  // native frame into the 3:4 stage, and again (digitally) by any zoom applied. Both crops
+  // are centered, so we replicate them here in the same order to make sure the saved photo
+  // matches exactly what was framed on screen, rather than the camera's full raw frame.
+  const targetAspect = 3/4; // must match #camStage's aspect-ratio
+  const sourceAspect = vw / vh;
+  let coverW, coverH;
+  if(sourceAspect > targetAspect){
+    coverH = vh; coverW = vh * targetAspect; // crop left/right
   } else {
-    canvas.width = vw; canvas.height = vh;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    coverW = vw; coverH = vw / targetAspect; // crop top/bottom
   }
+  let sx = (vw - coverW) / 2, sy = (vh - coverH) / 2, sw = coverW, sh = coverH;
+
+  if(zoomState.mode === 'digital' && zoomState.value > 1){
+    const zw = sw / zoomState.value, zh = sh / zoomState.value;
+    sx = sx + (sw - zw) / 2;
+    sy = sy + (sh - zh) / 2;
+    sw = zw; sh = zh;
+  }
+
+  canvas.width = sw; canvas.height = sh;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
   const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
   stopCameraStream();
   closeCameraCapture();
@@ -711,12 +724,13 @@ function warmOcrWorker(){
   return ocrWorkerPromise;
 }
 
+// Focused purely on last name / first name — that's the one thing that has to be right.
+// English and French labels are checked first since those are the two languages that
+// matter most here, with a few other European languages kept as well since Swiss IDs
+// print in four languages and this costs nothing extra to check.
 function guessFieldsFromText(text){
   const lines = text.split('\n').map(l=>l.trim()).filter(Boolean);
-  const guess = {lastName:'', firstName:'', dob:'', nationality:''};
-  // Require a clean 4-digit year (not 2-3 stray digits) so a partly-misread date is left
-  // blank for manual entry rather than shown with a wrong/incomplete year.
-  const dateRe = /(\d{1,2}[\/\.\-\s]\d{1,2}[\/\.\-\s]\d{4})(?!\d)|(\d{4}[\/\.\-]\d{1,2}[\/\.\-]\d{1,2})/;
+  const guess = {lastName:'', firstName:''};
 
   // ---------- 1) MRZ (passports): one or two long lines of A-Z0-9< ----------
   const mrzLines = lines.filter(l => /^[A-Z0-9<]{25,}$/.test(l.replace(/\s/g,'')));
@@ -729,27 +743,15 @@ function guessFieldsFromText(text){
       guess.firstName = parts[1].replace(/</g,' ').trim();
     }
   }
-  if(mrzLines.length >= 2){
-    const line2 = mrzLines[1].replace(/\s/g,'');
-    const nat = line2.slice(10,13).replace(/</g,'');
-    if(/^[A-Z]{3}$/.test(nat)) guess.nationality = nat;
-    const yymmdd = line2.slice(13,19);
-    if(/^\d{6}$/.test(yymmdd)){
-      const yy=yymmdd.slice(0,2), mm=yymmdd.slice(2,4), dd=yymmdd.slice(4,6);
-      const century = parseInt(yy,10) > (new Date().getFullYear()%100)+1 ? '19' : '20';
-      guess.dob = `${dd}/${mm}/${century}${yy}`;
-    }
-  }
 
   // ---------- 2) Label-based layout (most European ID cards: a label line, then the value on the next line) ----------
+  // English and French first (the ones that matter most), then German/Italian/Spanish as extras.
   const LABELS = {
-    lastName: /\b(surname|name|nom|cognome|apellido|nachname)\b/i,
-    firstName: /\b(given names?|first names?|vorname|pr[ée]nom|nome|forename)\b/i,
-    dob: /\b(date of birth|birth|geburtsdatum|naissance|nascita|nacimiento)\b/i,
-    nationality: /\b(nationality|nationalit[ée]|nazionalit[àa]|staatsangeh)\b/i,
+    lastName: /\b(surname|last name|name|nom(?:\s*\/|\s*,|$)|nom de famille|cognome|apellido|nachname)\b/i,
+    firstName: /\b(given names?|first names?|forename|pr[ée]nom\(?s?\)?|vorname\(?n?\)?|nome\(?i?\)?)\b/i,
   };
   const looksLikeLabelLine = (l) => /[•·]/.test(l) ||
-    /\b(nom|cognome|prenom|pr[ée]nom|vorname|nationalit|geburtsdatum|naissance|surname|given)\b/i.test(l);
+    /\b(nom|cognome|prenom|pr[ée]nom|vorname|surname|given|nationalit|naissance|geburtsdatum|date of birth|date d.expiration|date of expiry)\b/i.test(l);
 
   function findLabelValue(re){
     for(let i=0;i<lines.length;i++){
@@ -776,26 +778,8 @@ function guessFieldsFromText(text){
     const v = findLabelValue(LABELS.firstName);
     if(v && /^[A-Za-zÀ-ÿ'\- ]{2,40}$/.test(v)) guess.firstName = v;
   }
-  if(!guess.nationality){
-    const v = findLabelValue(LABELS.nationality);
-    if(v){
-      const code = v.match(/\b([A-Z]{3})\b/);
-      guess.nationality = code ? code[1] : v;
-    }
-  }
-  if(!guess.dob){
-    const v = findLabelValue(LABELS.dob);
-    const m = v && v.match(dateRe);
-    if(m) guess.dob = m[0];
-  }
 
-  // ---------- 3) Fallback: first date-like string anywhere, first capitalized two-word line ----------
-  if(!guess.dob){
-    for(const line of lines){
-      const m = line.match(dateRe);
-      if(m){ guess.dob = m[0]; break; }
-    }
-  }
+  // ---------- 3) Fallback: first capitalized two-word line anywhere on the card ----------
   if(!guess.lastName && !guess.firstName){
     const nameLine = lines.find(l => /^[A-Z][a-zA-Z]+ [A-Z][a-zA-Z]+/.test(l));
     if(nameLine){
@@ -853,21 +837,18 @@ function bestTokensFromRow(row, maxWords){
   return tokens.filter(t=>keep.has(t)).join(' ');
 }
 
+// English and French checked first (what matters most for this use case); German/Italian/
+// Spanish variants kept too since Swiss cards print in all of them side by side.
 const WORD_LABELS = {
   lastName: /^(surname|name|nom|cognome|apellido|nachname)$/i,
-  firstName: /^(vorname\(?n?\)?|pr[ée]nom\(?s?\)?|nome\(?i?\)?|given|forename)$/i,
-  dobPrimary: /^(birth|naissance|nascita|nacimiento|geburtsdatum)$/i,
-  dobSibling: /^(expiry|scadenza|caducidad|ablauf|[ée]ch[ée]ance|bis|validity)$/i,
+  firstName: /^(given|forename|pr[ée]nom\(?s?\)?|vorname\(?n?\)?|nome\(?i?\)?)$/i,
 };
-const ISO3_CODES = new Set(["CHE","FRA","DEU","ITA","ESP","PRT","BEL","AUT","NLD","LUX","POL","GBR",
-  "IRL","DNK","SWE","NOR","FIN","GRC","CZE","SVK","HUN","ROU","BGR","HRV","SVN","EST","LVA",
-  "LTU","CYP","MLT","USA","CAN","AUS"]);
 
 function guessFieldsFromWords(allWords){
   const words = allWords.filter(w => w.text && /[A-Za-z0-9]/.test(w.text) && w.conf >= 30);
   if(!words.length) return null;
   const rows = clusterRows(words, 15);
-  const guess = { lastName:'', firstName:'', dob:'', nationality:'' };
+  const guess = { lastName:'', firstName:'' };
 
   function findLabelRow(regex){
     for(let i=0;i<rows.length;i++){
@@ -884,39 +865,6 @@ function guessFieldsFromWords(allWords){
   const firstNameLabel = findLabelRow(WORD_LABELS.firstName);
   if(firstNameLabel && rows[firstNameLabel.rowIndex+1]){
     guess.firstName = bestTokensFromRow(rows[firstNameLabel.rowIndex+1], 2);
-  }
-
-  const natMatch = words.find(w => ISO3_CODES.has(w.text));
-  if(natMatch) guess.nationality = natMatch.text;
-
-  // Date of birth: in a two-column "Date of birth | Date of expiry" layout, assign each
-  // digit token in the value row to whichever label it's horizontally closest to.
-  const dobLabel = findLabelRow(WORD_LABELS.dobPrimary);
-  if(dobLabel){
-    const labelRow = rows[dobLabel.rowIndex];
-    const siblingWord = labelRow.words.find(w => WORD_LABELS.dobSibling.test(w.text.replace(/[.:]+$/,'')));
-    const valueRow = rows[dobLabel.rowIndex+1];
-    if(valueRow){
-      const targetXc = (dobLabel.word.x0 + dobLabel.word.x1)/2;
-      let assigned = valueRow.words;
-      if(siblingWord){
-        const siblingXc = (siblingWord.x0 + siblingWord.x1)/2;
-        assigned = valueRow.words.filter(w=>{
-          const xc = (w.x0+w.x1)/2;
-          return Math.abs(xc-targetXc) <= Math.abs(xc-siblingXc);
-        });
-      }
-      const digitTokens = assigned.map(w=>w.text).join(' ');
-      // Require a clean 4-digit year so a partly-misread date (common with these security
-      // backgrounds) is left blank for manual entry rather than shown with a wrong year.
-      const m = digitTokens.match(/(\d{1,2})\D{1,3}(\d{1,2})\D{1,3}(\d{4})(?!\d)/);
-      if(m){
-        const day = parseInt(m[1],10), month = parseInt(m[2],10);
-        if(day>=1 && day<=31 && month>=1 && month<=12){
-          guess.dob = `${m[1].padStart(2,'0')}/${m[2].padStart(2,'0')}/${m[3]}`;
-        }
-      }
-    }
   }
   return guess;
 }
@@ -1013,21 +961,15 @@ async function runOCR(dataUrl){
     const words = flattenBlocksToWords(blocks);
     const wordGuess = words.length ? guessFieldsFromWords(words) : null;
 
-    // Prefer the word/position-based guess (handles label+value layouts and side-by-side
-    // columns correctly), but keep whichever fields it didn't fill from the text-based guess
-    // — e.g. an MRZ-derived last name when the label-row layout wasn't found for some reason.
-    // Date of birth is a special case: once we have word positions to work with, a blank
-    // result there means "a birth/expiry pair was found but one side was unreadable" —
-    // falling back to the plain-text guess at that point risks grabbing the expiry date by
-    // mistake (they often sit on the same line), so we don't fall back for dob in that case.
+    // Prefer the word/position-based guess (handles label+value layouts correctly), but
+    // keep whichever field it didn't fill from the text-based guess — e.g. an MRZ-derived
+    // last name when the label-row layout wasn't found for some reason.
     const g = {
       lastName: (wordGuess && wordGuess.lastName) || textGuess.lastName,
       firstName: (wordGuess && wordGuess.firstName) || textGuess.firstName,
-      dob: wordGuess ? wordGuess.dob : textGuess.dob,
-      nationality: (wordGuess && wordGuess.nationality) || textGuess.nationality,
     };
     wizard.ocrGuess = g;
-    const foundSomething = g.firstName || g.lastName || g.dob || g.nationality;
+    const foundSomething = g.firstName || g.lastName;
     wizard.ocrRunning = false;
     refreshScanButtonsIfOnStep1();
     if(statusEl()){
@@ -1059,12 +1001,7 @@ function stepFormHtml(){
       <div class="field"><label>First name</label><input id="f_first" value="${wizard.firstName||g.firstName||''}"></div>
       <div class="field"><label>Last name</label><input id="f_last" value="${wizard.lastName||g.lastName||''}"></div>
     </div>
-    <div class="row2">
-      <div class="field"><label>Date of birth</label><input id="f_dob" placeholder="DD/MM/YYYY" value="${wizard.dob||g.dob||''}"></div>
-      <div class="field"><label>Nationality</label><input id="f_nat" value="${wizard.nationality||g.nationality||''}"></div>
-    </div>
     <div class="field"><label>Company / where they're from</label><input id="f_company" value="${wizard.company||''}" placeholder="e.g. Acme Corp"></div>
-    <div class="field"><label>Purpose of visit</label><input id="f_purpose" value="${wizard.purpose||''}" placeholder="e.g. Interview, meeting, delivery"></div>
     <div class="field"><label>Who are they visiting?</label>
       <select id="f_host">
         ${hosts.map(h=>`<option value="${h}" ${wizard.host===h?'selected':''}>${h}</option>`).join('')}
@@ -1164,8 +1101,7 @@ function saveVisitor(){
   const all = Store.getVisitors();
   const record = {
     id: 'v_' + Date.now() + '_' + Math.random().toString(36).slice(2,7),
-    firstName: wizard.firstName, lastName: wizard.lastName, dob: wizard.dob,
-    nationality: wizard.nationality, company: wizard.company, purpose: wizard.purpose,
+    firstName: wizard.firstName, lastName: wizard.lastName, company: wizard.company,
     host: wizard.host, idPhoto: wizard.idPhoto, signature: wizard.signature,
     checkIn: Date.now(), checkOut: null, badge: Store.nextBadge()
   };
