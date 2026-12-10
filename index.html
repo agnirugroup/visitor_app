@@ -499,12 +499,13 @@ function openNewVisitor(){
 }
 function closeWizard(){
   document.getElementById('overlayRoot').innerHTML = '';
+  if(typeof setView === 'function') setView(currentView);
 }
 document.getElementById('newVisitorBtn').addEventListener('click', openNewVisitor);
 
 function updateDots(){
   let d = '';
-  for(let i=1;i<=3;i++) d += `<span class="${i<=wizard.step?'on':''}"></span>`;
+
   document.getElementById('stepDots').innerHTML = d;
 }
 
@@ -514,6 +515,8 @@ function renderWizardStep(){
   if(wizard.step === 1) body.innerHTML = stepScanHtml();
   if(wizard.step === 2) body.innerHTML = stepFormHtml();
   if(wizard.step === 3) body.innerHTML = stepDoneHtml();
+  const h = document.querySelector('#wizOverlay .sheet-head h2');
+  if(h) h.textContent = wizard.step === 3 ? 'Visitor registered' : 'New Visitor';
   wireStep();
 }
 
@@ -531,7 +534,7 @@ function stepScanHtml(){
         <button class="btn btn-ghost" id="idUpload" style="width:auto;">${wizard.idPhoto?'Choose a different file':'Upload a photo instead'}</button>
       </div>
     </div>
-    <div class="ocr-hint">The arrival time is recorded at the scan. Name and first name are filled in automatically — check the spelling on the next screen.</div>
+    <div class="ocr-hint">Last name, first name and arrival time are recorded automatically as soon as the card is read.</div>
     <div style="margin-top:18px;display:flex;gap:10px;">
       <button class="btn btn-ghost" id="skipScan">Driving licence / enter manually</button>
       <button class="btn btn-primary" id="toFormBtn" ${(wizard.idPhoto && !wizard.ocrRunning) ? '' : 'disabled'}>${wizard.ocrRunning ? 'Reading document…' : 'Continue'}</button>
@@ -562,13 +565,11 @@ function wireStep(){
   }
   if(wizard.step === 2){
     document.getElementById('backTo1').onclick = ()=>{ wizard.step=1; renderWizardStep(); };
-    const first = document.getElementById('f_first');
-    if(first && !first.value) first.focus();
+    const first = document.getElementById('f_first'), last = document.getElementById('f_last');
+    (last.value ? first : last).focus();
     document.getElementById('checkInBtn').onclick = ()=>{
-      wizard.lastName = document.getElementById('f_last').value.trim();
-      wizard.firstName = document.getElementById('f_first').value.trim();
-      const hostSel = document.getElementById('f_host');
-      wizard.host = hostSel ? hostSel.value : '';
+      wizard.lastName = last.value.trim();
+      wizard.firstName = first.value.trim().split(/\s+/)[0] || '';
       if(!wizard.lastName || !wizard.firstName){
         showToast('Please enter last name and first name');
         return;
@@ -579,7 +580,17 @@ function wireStep(){
     };
   }
   if(wizard.step === 3){
-    document.getElementById('doneBtn').onclick = ()=>{ closeWizard(); setView('dashboard'); };
+    const btn = document.getElementById('recCheckout');
+    if(btn) btn.onclick = ()=>{
+      const all = Store.getVisitors();
+      const v = all.find(x=>x.id===wizard.recordId);
+      if(!v) return;
+      v.checkOut = Date.now();
+      Store.setVisitors(all);
+      wizard.checkOut = v.checkOut;
+      showToast(`${v.firstName} ${v.lastName} checked out · ${fmtTime(v.checkOut)}`);
+      renderWizardStep();
+    };
   }
 }
 
@@ -1645,9 +1656,16 @@ async function runOCR(dataUrl){
         ? 'Scan complete — details pre-filled, please check them.'
         : 'Scanned, but couldn’t confidently read the fields — please fill them in.';
     }
-    // Go straight to the name screen with the fields filled in.
+    // Both names read: register the visit right away and show the record page.
+    // Otherwise fall back to typing the missing part.
     if(wizard.step === 1 && document.getElementById('wizOverlay')){
-      setTimeout(()=>{ if(wizard.step === 1){ wizard.step = 2; renderWizardStep(); } }, foundSomething ? 400 : 1200);
+      if(g.lastName && g.firstName){
+        wizard.lastName = g.lastName; wizard.firstName = g.firstName;
+        saveVisitor();
+        wizard.step = 3; renderWizardStep();
+      } else {
+        setTimeout(()=>{ if(wizard.step === 1){ wizard.step = 2; renderWizardStep(); } }, 1200);
+      }
     }
   }catch(e){
     clearInterval(pollTimer);
@@ -1660,60 +1678,62 @@ async function runOCR(dataUrl){
         ? 'Scanner took too long to load — continuing without auto-fill, please enter details manually.'
         : 'Could not auto-read this image — please enter details manually.';
     }
+    if(wizard.step === 1 && document.getElementById('wizOverlay')){
+      setTimeout(()=>{ if(wizard.step === 1){ wizard.step = 2; renderWizardStep(); } }, 1500);
+    }
   }
 }
 
-// ---------- STEP 2: CONFIRM NAME ----------
+// ---------- STEP 2: MANUAL ENTRY (driving licence, or scan couldn't read both names) ----------
 function stepFormHtml(){
   const g = wizard.ocrGuess || {};
-  const hosts = Store.getHosts();
-  const scanned = !!(g.firstName || g.lastName);
   return `
     ${wizard.idPhoto ? `<div style="text-align:center;margin-bottom:14px;"><img src="${wizard.idPhoto}" style="max-height:120px;border-radius:10px;"></div>` : ''}
-    <div style="text-align:center;font-size:13px;color:var(--ink-dim);margin-bottom:12px;">
-      Arrival <b style="color:var(--ink);">${fmtTime(wizard.arrival)}</b>
-      ${scanned ? ' · read from ID, check each letter' : ''}
-    </div>
     <div class="row2">
       <div class="field"><label>Last name</label><input id="f_last" autocomplete="off" autocapitalize="characters" value="${esc(wizard.lastName||g.lastName||'')}"></div>
       <div class="field"><label>First name</label><input id="f_first" autocomplete="off" value="${esc(wizard.firstName||g.firstName||'')}"></div>
     </div>
-    ${hosts.length ? `<div class="field"><label>Visiting (optional)</label>
-      <select id="f_host">
-        <option value="">—</option>
-        ${hosts.map(h=>`<option value="${esc(h)}" ${wizard.host===h?'selected':''}>${esc(h)}</option>`).join('')}
-      </select>
-    </div>` : ''}
     <div style="display:flex;gap:10px;margin-top:6px;">
       <button class="btn btn-ghost" id="backTo1">Back</button>
-      <button class="btn btn-primary" id="checkInBtn">Check-in</button>
+      <button class="btn btn-primary" id="checkInBtn">Register</button>
     </div>`;
 }
 
-// ---------- STEP 3: DONE ----------
+// ---------- STEP 3: RECORD PAGE ----------
 function stepDoneHtml(){
+  const row = (label, value, color) => `
+    <div style="display:flex;justify-content:space-between;align-items:baseline;padding:12px 2px;border-bottom:1px solid var(--line);">
+      <span style="font-size:13px;color:var(--ink-dim);font-weight:600;">${label}</span>
+      <span style="font-size:17px;font-weight:700;${color?`color:${color};`:''}">${value}</span>
+    </div>`;
+  const d = new Date(wizard.arrival);
   return `
-    <div style="text-align:center;padding:10px 0 4px;">
-      <div style="font-size:40px;">✅</div>
-      <div style="font-weight:700;font-size:17px;margin:10px 0 4px;">${esc(wizard.firstName)} ${esc(wizard.lastName)} checked in</div>
-      <div style="color:var(--ink-dim);font-size:13.5px;margin-bottom:20px;">Arrival ${fmtTime(wizard.arrival)}${wizard.host?' · visiting '+esc(wizard.host):''}</div>
-      <div style="font-size:12.5px;color:var(--ink-dim);margin-bottom:18px;">
-        Press <b>Check-out</b> on the Today screen when the visitor leaves.
+    <div style="padding:2px 0 4px;">
+      ${row('Last name', esc(wizard.lastName))}
+      ${row('First name', esc(wizard.firstName))}
+      ${row('Date', d.toLocaleDateString([], {weekday:'long', day:'numeric', month:'long', year:'numeric'}))}
+      ${row('Arrival time', fmtTime(wizard.arrival))}
+      ${wizard.checkOut ? row('Departure time', fmtTime(wizard.checkOut), 'var(--ok)') : ''}
+      <div style="margin-top:20px;">
+        ${wizard.checkOut
+          ? `<button class="btn btn-ghost" disabled>Checked out</button>`
+          : `<button class="btn btn-out" id="recCheckout" style="font-size:17px;padding:16px;">Check-out</button>`}
       </div>
-      <button class="btn btn-primary" id="doneBtn">Done</button>
     </div>`;
 }
 
-// Only name, first name, host and times are stored — the ID photo is never saved.
+// Only last name, first name and times are stored — the ID photo is never saved.
 function saveVisitor(){
   const all = Store.getVisitors();
   const record = {
     id: 'v_' + Date.now() + '_' + Math.random().toString(36).slice(2,7),
-    firstName: wizard.firstName, lastName: wizard.lastName, host: wizard.host || '',
+    firstName: wizard.firstName, lastName: wizard.lastName,
     checkIn: wizard.arrival || Date.now(), checkOut: null
   };
   all.push(record);
   Store.setVisitors(all);
+  wizard.recordId = record.id;
+  wizard.arrival = record.checkIn;
   wizard.idPhoto = null;
   showToast('Visitor checked in');
 }
