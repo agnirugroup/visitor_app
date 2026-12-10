@@ -50,9 +50,8 @@
       <div class="sub" id="dateLabel"></div>
     </div>
     <div class="nav">
-      <button data-view="dashboard" class="active">Today</button>
-      <button data-view="history">Log</button>
-      <button data-view="hosts">Hosts</button>
+      <button data-view="dashboard" class="active">This week</button>
+      <button data-view="history">By month</button>
     </div>
   </div>
 
@@ -111,6 +110,15 @@
   .visitor-row.late .vr-name, .visitor-row.late .vr-meta{color:var(--danger);}
   .visitor-row.late .avatar{background:#f9d4d2;color:var(--danger);}
   .btn-out{background:var(--danger);color:#fff;}
+  .day-title{font-size:12px;font-weight:700;color:var(--ink-dim);margin:12px 2px 2px;text-transform:capitalize;}
+  details.month{background:var(--panel);border-radius:var(--radius);box-shadow:var(--shadow);margin-bottom:12px;}
+  details.month summary{list-style:none;cursor:pointer;padding:16px;display:flex;align-items:center;gap:10px;}
+  details.month summary::-webkit-details-marker{display:none;}
+  details.month summary .m-name{flex:1;font-weight:700;font-size:15.5px;text-transform:capitalize;}
+  details.month summary .m-count{font-size:13px;color:var(--ink-dim);font-weight:600;}
+  details.month summary .m-chev{color:var(--ink-dim);transition:transform .2s;}
+  details.month[open] summary .m-chev{transform:rotate(90deg);}
+  details.month .m-body{padding:0 16px 14px;}
   .visitor-row{display:flex;align-items:center;gap:12px;padding:12px 4px;border-bottom:1px solid var(--line);}
   .visitor-row:last-child{border-bottom:none;}
   .avatar{width:40px;height:40px;border-radius:50%;background:#eaf0ff;color:var(--accent);
@@ -163,6 +171,33 @@
       return 'B-' + String(n).padStart(3,'0');
     }
   };
+})();
+</script>
+
+<!-- ======================= ALWAYS RUN THE LATEST VERSION ======================= -->
+<script>
+// GitHub Pages lets phones cache this page for a while, so a tablet/phone left open at the
+// front desk can keep running an old version after an update. On open (and whenever the
+// page comes back to the foreground) fetch the live file, bypassing the cache, and reload
+// if its version differs from the one running.
+const APP_VERSION = '2026-12-10.2';
+(function(){
+  function check(){
+    const base = location.href.split('#')[0].split('?')[0];
+    fetch(base + '?nocache=' + Date.now(), {cache:'no-store'})
+      .then(r => r.ok ? r.text() : '')
+      .then(t => {
+        const m = t.match(/const APP_VERSION = '([^']+)'/);
+        if(!m || m[1] === APP_VERSION) return;
+        const tried = sessionStorage.getItem('vms_reload_for');
+        if(tried === m[1]) return; // already tried once for this version — don't loop
+        sessionStorage.setItem('vms_reload_for', m[1]);
+        if(!document.getElementById('wizOverlay')) location.replace(base + '?v=' + encodeURIComponent(m[1]));
+      })
+      .catch(()=>{});
+  }
+  check();
+  document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'visible') check(); });
 })();
 </script>
 
@@ -226,77 +261,79 @@ function isLate(v, now){
   return !v.checkOut && (now || Date.now()) >= endOfDayFor(v.checkIn);
 }
 
+function startOfWeek(ts){
+  const d = new Date(ts); d.setHours(0,0,0,0);
+  d.setDate(d.getDate() - ((d.getDay()+6)%7)); // Monday
+  return d.getTime();
+}
+function dayLabel(ts){
+  const now = Date.now();
+  if(sameDay(ts, now)) return 'Today';
+  if(sameDay(ts, now - 86400000)) return 'Yesterday';
+  return new Date(ts).toLocaleDateString([], {weekday:'long', day:'numeric', month:'long'});
+}
+// One visitor line, shared by the week and month views.
+function visitorRowHtml(v, now, opts){
+  opts = opts || {};
+  const late = isLate(v, now);
+  const right = v.checkOut ? `<span class="pill pill-out">Out</span>`
+    : `<button class="btn ${late?'btn-out':'btn-primary'} btn-sm" onclick="handleCheckout('${v.id}')">Check-out</button>`;
+  const when = (opts.showDate ? new Date(v.checkIn).toLocaleDateString([], {day:'numeric', month:'short'}) + ' · ' : '')
+    + `${fmtTime(v.checkIn)} → ${v.checkOut ? fmtTime(v.checkOut) : (late ? 'no check-out' : 'still in')}`;
+  return `
+    <div class="visitor-row ${late?'late':''}">
+      <div class="avatar" ${v.checkOut?'style="background:#eef0f3;color:var(--ink-dim);"':''}>${esc(initials(v.firstName, v.lastName))}</div>
+      <div class="vr-main">
+        <div class="vr-name">${esc(v.lastName)} ${esc(v.firstName)}</div>
+        <div class="vr-meta">${when}</div>
+      </div>
+      ${right}
+    </div>`;
+}
+
+// First page: this week only (Monday → today). Open visits from before this week stay
+// visible in a red "Check-out missing" block so nothing is silently lost.
 function renderDashboard(){
   const now = Date.now();
+  const weekStart = startOfWeek(now);
   const all = Store.getVisitors();
-  const today = all.filter(v => sameDay(v.checkIn, now));
-  const active = today.filter(v => !v.checkOut);
-  const done = today.filter(v => v.checkOut);
-  // Visits from earlier days that were never checked out.
-  const missed = all.filter(v => !v.checkOut && !sameDay(v.checkIn, now));
+  const week = all.filter(v => v.checkIn >= weekStart).sort((a,b)=>b.checkIn-a.checkIn);
+  const older = all.filter(v => v.checkIn < weekStart && !v.checkOut).sort((a,b)=>b.checkIn-a.checkIn);
+  const inside = week.filter(v => !v.checkOut && sameDay(v.checkIn, now));
 
   let html = '';
-  if(missed.length){
-    html += `<div class="section-title" style="color:var(--danger);">Check-out missing (${missed.length})</div>`;
-    html += `<div class="card" style="padding:4px 16px;">`;
-    missed.slice().reverse().forEach(v=>{
-      html += `
-        <div class="visitor-row late">
-          <div class="avatar">${esc(initials(v.firstName, v.lastName))}</div>
-          <div class="vr-main">
-            <div class="vr-name">${esc(v.firstName)} ${esc(v.lastName)}</div>
-            <div class="vr-meta">${new Date(v.checkIn).toLocaleDateString()} · in at ${fmtTime(v.checkIn)} · no check-out</div>
-          </div>
-          <button class="btn btn-out btn-sm" onclick="handleCheckout('${v.id}')">Check-out</button>
-        </div>`;
-    });
-    html += `</div>`;
+  if(older.length){
+    html += `<div class="section-title" style="color:var(--danger);">Check-out missing (${older.length})</div>`;
+    html += `<div class="card" style="padding:4px 16px;">${older.map(v=>visitorRowHtml(v, now, {showDate:true})).join('')}</div>`;
   }
 
-  html += `<div class="section-title">Currently in building (${active.length})</div>`;
+  html += `<div class="section-title">Currently in building (${inside.length})</div>`;
   html += `<div class="card" style="padding:4px 16px;">`;
-  if(active.length === 0){
-    html += `<div class="empty">No visitors checked in right now.</div>`;
-  } else {
-    active.forEach(v=>{
-      const late = isLate(v, now);
-      html += `
-        <div class="visitor-row ${late?'late':''}">
-          <div class="avatar">${esc(initials(v.firstName, v.lastName))}</div>
-          <div class="vr-main">
-            <div class="vr-name">${esc(v.firstName)} ${esc(v.lastName)}</div>
-            <div class="vr-meta">${v.host?`Visiting ${esc(v.host)} · `:''}in at ${fmtTime(v.checkIn)}${late?' · not checked out':''}</div>
-          </div>
-          <button class="btn ${late?'btn-out':'btn-primary'} btn-sm" onclick="handleCheckout('${v.id}')">Check-out</button>
-        </div>`;
-    });
-  }
+  html += inside.length ? inside.map(v=>visitorRowHtml(v, now)).join('') : `<div class="empty">No visitors checked in right now.</div>`;
   html += `</div>`;
 
-  html += `<div class="section-title">Checked out today (${done.length})</div>`;
-  html += `<div class="card" style="padding:0 16px;">`;
-  if(done.length === 0){
-    html += `<div class="empty">Nobody has left yet today.</div>`;
+  html += `<div class="section-title">This week (${week.length})</div>`;
+  html += `<div class="card" style="padding:4px 16px 8px;">`;
+  if(!week.length){
+    html += `<div class="empty">No visits yet this week.</div>`;
   } else {
-    done.slice().reverse().forEach(v=>{
-      html += `
-        <div class="visitor-row">
-          <div class="avatar" style="background:#eef0f3;color:var(--ink-dim);">${esc(initials(v.firstName, v.lastName))}</div>
-          <div class="vr-main">
-            <div class="vr-name">${esc(v.firstName)} ${esc(v.lastName)}</div>
-            <div class="vr-meta">${fmtTime(v.checkIn)} → ${fmtTime(v.checkOut)}</div>
-          </div>
-          <span class="pill pill-out">Out</span>
-        </div>`;
+    let lastDay = '';
+    week.forEach(v=>{
+      const key = new Date(v.checkIn).toDateString();
+      if(key !== lastDay){ html += `<div class="day-title">${esc(dayLabel(v.checkIn))}</div>`; lastDay = key; }
+      html += visitorRowHtml(v, now);
     });
   }
   html += `</div>`;
+  html += `<div style="text-align:center;font-size:12.5px;color:var(--ink-dim);margin-top:4px;">Older visits are in <a href="#" id="toMonths" style="color:var(--accent);font-weight:600;">By month</a></div>`;
 
   html += `<div style="text-align:center;font-size:12.5px;color:var(--ink-dim);margin-top:14px;">
       Visitors not checked out turn red after
       <input type="time" id="eodInput" value="${esc(Store.getEndOfDay())}" style="font:inherit;border:1px solid var(--line);border-radius:8px;padding:3px 6px;background:#fff;">
-    </div>`;
+    </div>
+    <div style="text-align:center;font-size:11px;color:#b7bec8;margin-top:10px;">version ${APP_VERSION}</div>`;
   document.getElementById('main').innerHTML = html;
+  document.getElementById('toMonths').onclick = (e)=>{ e.preventDefault(); setView('history'); };
   document.getElementById('eodInput').onchange = (e)=>{
     if(e.target.value){ Store.setEndOfDay(e.target.value); renderDashboard(); showToast('End of day set to ' + e.target.value); }
   };
@@ -356,86 +393,61 @@ setInterval(()=>{
      && document.getElementById('confirmOverlay').classList.contains('hidden')) renderDashboard();
 }, 60000);
 
+// "By month": every visit, grouped by month (newest first), each month foldable,
+// with its own visitor count and CSV export.
+const openMonths = new Set();
+function monthKey(ts){ const d = new Date(ts); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0'); }
 function renderHistory(){
   const now = Date.now();
-  const all = Store.getVisitors().slice().reverse();
-  let html = `<div class="section-title">Full visitor log (${all.length})</div>`;
-  html += `<div style="margin-bottom:10px;"><button class="btn btn-ghost btn-sm" id="copyLogBtn">Copy log as CSV</button></div>`;
-  html += `<div class="card" style="padding:4px 16px;">`;
-  if(all.length === 0){
-    html += `<div class="empty">No visits recorded yet.</div>`;
-  } else {
-    all.forEach(v=>{
-      const late = isLate(v, now);
-      const status = v.checkOut ? `<span class="pill pill-out">Out</span>`
-        : late ? `<button class="btn btn-out btn-sm" onclick="handleCheckout('${v.id}')">Check-out</button>`
-        : `<span class="pill pill-in">In</span>`;
-      html += `
-        <div class="visitor-row ${late?'late':''}">
-          <div class="avatar">${esc(initials(v.firstName, v.lastName))}</div>
-          <div class="vr-main">
-            <div class="vr-name">${esc(v.firstName)} ${esc(v.lastName)}</div>
-            <div class="vr-meta">${new Date(v.checkIn).toLocaleDateString()} · ${fmtTime(v.checkIn)} → ${v.checkOut?fmtTime(v.checkOut):(late?'no check-out':'still in')}${v.host?' · host '+esc(v.host):''}</div>
-          </div>
-          ${status}
-        </div>`;
-    });
-  }
-  html += `</div>`;
-  document.getElementById('main').innerHTML = html;
-
-  document.getElementById('copyLogBtn').onclick = async ()=>{
-    const rows = [["Last name","First name","Date","Check-in","Check-out","Host"]];
-    Store.getVisitors().forEach(v=>{
-      rows.push([v.lastName,v.firstName,new Date(v.checkIn).toLocaleDateString(),
-        fmtTime(v.checkIn), v.checkOut?fmtTime(v.checkOut):'MISSING', v.host||'']);
-    });
-    const csv = rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
-    try{
-      await navigator.clipboard.writeText(csv);
-      showToast('Log copied — paste into Excel or Sheets');
-    }catch(e){
-      showToast('Could not copy — try selecting manually');
-    }
-  };
-}
-
-function renderHosts(){
-  const hosts = Store.getHosts();
-  let html = `<div class="section-title">Staff who can receive visitors</div>`;
-  html += `<div class="card">`;
-  html += `<div style="display:flex;gap:8px;margin-bottom:14px;">
-      <input id="newHostInput" placeholder="Add a name…" style="flex:1;padding:11px 12px;border:1px solid var(--line);border-radius:10px;font-size:15px;background:#fafbfc;">
-      <button class="btn btn-primary btn-sm" id="addHostBtn">Add</button>
-    </div>`;
-  if(hosts.length===0){ html += `<div class="empty">No hosts yet — add your team above.</div>`; }
-  hosts.forEach((h,i)=>{
-    html += `<div class="visitor-row">
-        <div class="avatar">${h.split(' ').map(p=>p[0]).join('').slice(0,2).toUpperCase()}</div>
-        <div class="vr-main"><div class="vr-name">${esc(h)}</div></div>
-        <button class="btn btn-ghost btn-sm" onclick="removeHost(${i})">Remove</button>
-      </div>`;
+  const all = Store.getVisitors().slice().sort((a,b)=>b.checkIn-a.checkIn);
+  const groups = [];
+  all.forEach(v=>{
+    const k = monthKey(v.checkIn);
+    let g = groups[groups.length-1];
+    if(!g || g.key !== k){ g = {key:k, visits:[]}; groups.push(g); }
+    g.visits.push(v);
   });
-  html += `</div>`;
+  if(!openMonths.size) openMonths.add(monthKey(now));
+
+  let html = `<div class="section-title">Visitors by month</div>`;
+  if(!groups.length) html += `<div class="card"><div class="empty">No visits recorded yet.</div></div>`;
+  groups.forEach(g=>{
+    const [y,m] = g.key.split('-').map(Number);
+    const name = new Date(y, m-1, 1).toLocaleDateString([], {month:'long', year:'numeric'});
+    const missing = g.visits.filter(v=>isLate(v, now)).length;
+    html += `
+      <details class="month" data-key="${g.key}" ${openMonths.has(g.key)?'open':''}>
+        <summary>
+          <span class="m-name">${esc(name)}</span>
+          ${missing?`<span class="pill pill-late">${missing} no check-out</span>`:''}
+          <span class="m-count">${g.visits.length} visitor${g.visits.length>1?'s':''}</span>
+          <span class="m-chev">›</span>
+        </summary>
+        <div class="m-body">
+          <div style="margin-bottom:6px;"><button class="btn btn-ghost btn-sm" data-csv="${g.key}">Copy ${esc(name)} as CSV</button></div>
+          ${g.visits.map(v=>visitorRowHtml(v, now, {showDate:true})).join('')}
+        </div>
+      </details>`;
+  });
   document.getElementById('main').innerHTML = html;
 
-  document.getElementById('addHostBtn').onclick = ()=>{
-    const inp = document.getElementById('newHostInput');
-    const name = inp.value.trim();
-    if(!name) return;
-    const hosts = Store.getHosts();
-    hosts.push(name);
-    Store.setHosts(hosts);
-    renderHosts();
-    showToast('Host added');
-  };
+  document.querySelectorAll('details.month').forEach(d=>{
+    d.addEventListener('toggle', ()=>{ d.open ? openMonths.add(d.dataset.key) : openMonths.delete(d.dataset.key); });
+  });
+  document.querySelectorAll('[data-csv]').forEach(btn=>{
+    btn.onclick = async ()=>{
+      const k = btn.dataset.csv;
+      const rows = [["Last name","First name","Date","Check-in","Check-out"]];
+      Store.getVisitors().filter(v=>monthKey(v.checkIn)===k).sort((a,b)=>a.checkIn-b.checkIn).forEach(v=>{
+        rows.push([v.lastName, v.firstName, new Date(v.checkIn).toLocaleDateString(),
+          fmtTime(v.checkIn), v.checkOut?fmtTime(v.checkOut):'MISSING']);
+      });
+      const csv = rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
+      try{ await navigator.clipboard.writeText(csv); showToast('Copied — paste into Excel or Sheets'); }
+      catch(e){ showToast('Could not copy — try again'); }
+    };
+  });
 }
-window.removeHost = function(i){
-  const hosts = Store.getHosts();
-  hosts.splice(i,1);
-  Store.setHosts(hosts);
-  renderHosts();
-};
 </script>
 
 <!-- ======================= NAV WIRING ======================= -->
@@ -446,7 +458,6 @@ function setView(v){
   document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('active', b.dataset.view===v));
   if(v==='dashboard') renderDashboard();
   if(v==='history') renderHistory();
-  if(v==='hosts') renderHosts();
 }
 document.querySelectorAll('.nav button').forEach(b=>{
   b.addEventListener('click', ()=> setView(b.dataset.view));
@@ -561,7 +572,18 @@ function wireStep(){
       reader.readAsDataURL(file);
     };
     document.getElementById('skipScan').onclick = ()=>{ wizard.arrival = Date.now(); wizard.step=2; renderWizardStep(); };
-    document.getElementById('toFormBtn').onclick = ()=>{ wizard.step=2; renderWizardStep(); };
+    document.getElementById('toFormBtn').onclick = ()=>{
+      const g = wizard.ocrGuess || {};
+      if(g.lastName && g.firstName && !wizard.recordId){
+        wizard.lastName = g.lastName; wizard.firstName = g.firstName;
+        saveVisitor(); wizard.step = 3;
+      } else if(wizard.recordId){
+        wizard.step = 3;
+      } else {
+        wizard.step = 2;
+      }
+      renderWizardStep();
+    };
   }
   if(wizard.step === 2){
     document.getElementById('backTo1').onclick = ()=>{ wizard.step=1; renderWizardStep(); };
