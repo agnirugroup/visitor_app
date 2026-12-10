@@ -110,6 +110,7 @@
   .visitor-row.late .vr-name, .visitor-row.late .vr-meta{color:var(--danger);}
   .visitor-row.late .avatar{background:#f9d4d2;color:var(--danger);}
   .btn-out{background:var(--danger);color:#fff;}
+  .btn-checkout{background:var(--ok);color:#fff;}
   .day-title{font-size:12px;font-weight:700;color:var(--ink-dim);margin:12px 2px 2px;text-transform:capitalize;}
   details.month{background:var(--panel);border-radius:var(--radius);box-shadow:var(--shadow);margin-bottom:12px;}
   details.month summary{list-style:none;cursor:pointer;padding:16px;display:flex;align-items:center;gap:10px;}
@@ -180,7 +181,7 @@
 // front desk can keep running an old version after an update. On open (and whenever the
 // page comes back to the foreground) fetch the live file, bypassing the cache, and reload
 // if its version differs from the one running.
-const APP_VERSION = '2026-12-10.3';
+const APP_VERSION = '2026-12-10.4';
 (function(){
   function check(){
     const base = location.href.split('#')[0].split('?')[0];
@@ -210,7 +211,7 @@ function showToast(msg){
   clearTimeout(window.__toastTimer);
   window.__toastTimer = setTimeout(()=>t.classList.remove('show'), 2200);
 }
-function askConfirm(message, okLabel){
+function askConfirm(message, okLabel, okClass){
   return new Promise((resolve)=>{
     const ov = document.getElementById('confirmOverlay');
     ov.innerHTML = `
@@ -218,7 +219,7 @@ function askConfirm(message, okLabel){
         <p>${message}</p>
         <div class="confirm-row">
           <button class="btn btn-ghost btn-sm" id="cfCancel" style="flex:1">Annuler</button>
-          <button class="btn btn-primary btn-sm" id="cfOk" style="flex:1">${okLabel || 'Confirmer'}</button>
+          <button class="btn ${okClass||'btn-primary'} btn-sm" id="cfOk" style="flex:1">${okLabel || 'Confirmer'}</button>
         </div>
       </div>`;
     ov.classList.remove('hidden');
@@ -277,7 +278,7 @@ function visitorRowHtml(v, now, opts){
   opts = opts || {};
   const late = isLate(v, now);
   const right = v.checkOut ? `<span class="pill pill-out">Parti</span>`
-    : `<button class="btn ${late?'btn-out':'btn-primary'} btn-sm" onclick="handleCheckout('${v.id}')">Check-out</button>`;
+    : `<button class="btn btn-checkout btn-sm" onclick="handleCheckout('${v.id}')">Check-out</button>`;
   const when = (opts.showDate ? new Date(v.checkIn).toLocaleDateString('fr-CH', {day:'numeric', month:'short'}) + ' · ' : '')
     + `${fmtTime(v.checkIn)} → ${v.checkOut ? fmtTime(v.checkOut) : (late ? 'pas de check-out' : 'encore là')}`;
   return `
@@ -352,7 +353,7 @@ function askDepartureTime(v){
         <input type="time" id="cfTime" value="${def}" style="font-size:18px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;margin-bottom:16px;">
         <div class="confirm-row">
           <button class="btn btn-ghost btn-sm" id="cfCancel" style="flex:1">Annuler</button>
-          <button class="btn btn-primary btn-sm" id="cfOk" style="flex:1">Check-out</button>
+          <button class="btn btn-primary btn-sm" id="cfOk" style="flex:1;background:var(--ok);">Check-out</button>
         </div>
       </div>`;
     ov.classList.remove('hidden');
@@ -374,7 +375,7 @@ window.handleCheckout = async function(id){
   if(!v) return;
   let when;
   if(sameDay(v.checkIn, Date.now())){
-    const ok = await askConfirm(`Enregistrer le départ de <b>${esc(v.firstName)} ${esc(v.lastName)}</b> maintenant (${fmtTime(Date.now())}) ?`, "Check-out");
+    const ok = await askConfirm(`Enregistrer le départ de <b>${esc(v.firstName)} ${esc(v.lastName)}</b> maintenant (${fmtTime(Date.now())}) ?`, "Check-out", "btn-checkout");
     if(!ok) return;
     when = Date.now();
   } else {
@@ -494,7 +495,6 @@ function openNewVisitor(){
   // Start downloading the OCR engine/language model now, in the background,
   // so it's likely ready (or further along) by the time a photo is taken.
   try{ warmOcrWorker().catch(()=>{}); }catch(e){}
-  try{ loadMrzLib().catch(()=>{}); }catch(e){}
   document.getElementById('overlayRoot').innerHTML = `
     <div class="overlay" id="wizOverlay">
       <div class="sheet">
@@ -537,7 +537,7 @@ function stepScanHtml(){
     <div class="scan-box" id="scanBox">
       ${wizard.idPhoto ? `<img src="${wizard.idPhoto}"><div class="ocr-status" id="ocrStatus"></div>`
         : `<div class="scan-icon">🪪</div><div style="font-weight:700;margin-bottom:4px;">Scanner la pièce d’identité</div>
-           <div style="font-size:13px;color:var(--ink-dim);">Photo de la carte d’identité ou du passeport — seuls le nom et le prénom sont lus</div>`}
+           <div style="font-size:13px;color:var(--ink-dim);">Photographiez le dos de la carte : seule la dernière ligne (NOM&lt;&lt;PRÉNOM) est lue</div>`}
       <input type="file" id="idFileInput" accept="image/*" style="display:none;">
       <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
         <button class="btn btn-ghost" id="idRetake" style="${wizard.idPhoto?'':'display:none;'}width:auto;">Reprendre</button>
@@ -848,32 +848,6 @@ function loadOcrLib(){
   return ocrLibPromise;
 }
 
-// MRZ parsing used to be hand-rolled regex guesswork here, which kept breaking on real-world
-// OCR noise (a dropped/misread "<" shifts everything). Switched to the open-source "mrz"
-// package (ICAO 9303 parser with proper checksum validation, MIT licensed, cheminfo/mrz on
-// GitHub) for the actual field extraction once we have a candidate line — it validates each
-// field independently by its fixed column position, so the name fields still come out right
-// even when the document-number/date lines are garbled. It's ESM-only, loaded here with a
-// dynamic import() (works fine from a classic script) rather than a <script type="module">
-// tag. If the CDN is unreachable, mrzParseFn stays null and the caller falls back to the
-// original regex-based parsing.
-let mrzParseFn = null;
-let mrzLibPromise = null;
-function loadMrzLib(){
-  if(mrzLibPromise) return mrzLibPromise;
-  mrzLibPromise = import('https://cdn.jsdelivr.net/npm/mrz@5.0.2/lib/index.js')
-    .then(mod => { mrzParseFn = mod.parse; return mrzParseFn; })
-    .catch((e) => { mrzParseFn = null; throw e; });
-  return mrzLibPromise;
-}
-
-// A persistent worker, created once and reused for every scan. The very first
-// scan still has to download the OCR engine and its English language model
-// (a couple MB, from jsDelivr) and cache it in the browser, so we kick that
-// off the moment the New Visitor screen opens, instead of waiting until after
-// a photo is taken. If that download never completes (some networks block or
-// stall on it), runOCR()'s timeout below ensures the person is never stuck —
-// after 25s it gives up and lets them fill the form in manually instead.
 let ocrWorkerPromise = null;
 function warmOcrWorker(){
   if(ocrWorkerPromise) return ocrWorkerPromise;
@@ -885,259 +859,90 @@ function warmOcrWorker(){
   return ocrWorkerPromise;
 }
 
-// ID cards print a security pattern behind the text, which OCR often reads as extra junk
-// characters mixed into the SAME line/word run as the real name (e.g. "Ee / Grinmana = C="),
-// and multi-lingual labels (Swiss cards print German/French/Italian/Romansh/English side by
-// side, e.g. "Name Nom Cognome Num Surname" / "Vorname(n) Prénom(s) Nome(i) Prenum(s) Given
-// name(s)") put several leftover label words right next to the real value on the same line.
-// One shared filter handles both, for the text-based AND word-based extractors: pull out
-// alphabetic runs of at least 3 letters (shorter runs are almost always OCR noise — "Ee",
-// "Num", single stray letters from the card's background pattern — real given/family names
-// are essentially never 1-2 letters), drop every known field/label/header word (in whichever
-// language, including the Romansh "Num"/"Prenum(s)" surname/given-name labels), and treat
-// what's left as the candidate value. If nothing's left, the line was pure noise or pure
-// label — the caller moves on to the next candidate line.
-const NAME_TOKEN_STOPWORDS = new Set([
-  'surname','name','nom','num','numero','numéro','nummer','prenum','given','names','prenom',
-  'prénom','prénoms','prenoms','forename','vorname','nome','cognome','apellido','nachname','usage',
-  'card','identity','identité','carte','nationale','national','republique','république',
-  'republic','bundesrepublik','deutschland','italiana','repubblica','espana','españa','reino',
-  'schweiz','suisse','svizzera','svizra','switzerland','switzer','france','francaise',
-  'française','sex','sexe','sesso','sexo','geschlecht','date','birth','naissance','nascita',
-  'nacimiento','geburtsdatum','expiry','expiration','scadenza','caducidad','validity','gultig',
-  'gültig','bis','echeance','échéance','nationality','nationalite','nationalité','nazionalita',
-  'nazionalità','nacionalidad','staatsangehorigkeit','height','taille','altezza','estatura',
-  'groesse','größe',
-]);
-function extractNameTokens(line, maxWords){
-  const tokens = (line.match(/[A-Za-zÀ-ÿ]{3,}/g) || [])
-    .filter(t => !NAME_TOKEN_STOPWORDS.has(t.toLowerCase()));
-  if(!tokens.length) return '';
-  const sorted = [...tokens].sort((a,b)=>b.length-a.length).slice(0, maxWords);
-  const keep = new Set(sorted);
-  return tokens.filter(t=>keep.has(t)).join(' ');
+// ---------- READING THE NAME LINE (MRZ) ----------
+// Only one line of the card is read: the machine-readable name line printed in the
+// OCR font at the bottom of the back of an ID card (first MRZ line on a passport):
+//     NOMDEFAMILLE<<PRENOM<DEUXIEMEPRENOM<<<<<<
+// "<<" separates the last name from the first names, a single "<" separates words.
+// Only the first first name is kept. The letters are kept exactly as read — nothing
+// is added, corrected or guessed.
+const MRZ_NAME_WHITELIST = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ<';
+
+function compactMrz(t){ return (t || '').toUpperCase().replace(/\s/g, ''); }
+
+// Strict check on a line read with the MRZ whitelist: letters and "<" only, "<<" after
+// at least one letter.
+function isMrzNameLine(l){
+  return l.length >= 8 && /^[A-Z<]+$/.test(l) && l.indexOf('<<') >= 1 && /[A-Z]{2}/.test(l);
 }
 
-// Focused purely on last name / first name — that's the one thing that has to be right.
-// English and French labels are checked first since those are the two languages that
-// matter most here, with a few other European languages kept as well since Swiss IDs
-// print in four languages and this costs nothing extra to check.
-// MRZ (machine-readable zone) names are printed in a fixed-width OCR-optimised font and are
-// extremely reliable to read — but ICAO's own transliteration rules for the MRZ strip accents
-// and diacritics (e.g. "DEMÉAUTIS" becomes "DEMEAUTIS", "Ñ" becomes "N"), and can abbreviate an
-// over-long name. So it's a great source when it's the ONLY name on the document (scanning just
-// the back of a card, or a passport's machine-readable strip on its own) but a worse source than
-// the printed field when both are visible, since it would silently throw away real accents the
-// person is relying on being exact. It's tried as a FALLBACK after the labelled fields below, not
-// before them, for exactly that reason — it still fully covers a back-of-card/MRZ-only scan,
-// since in that case the label-based pass simply finds nothing and leaves the fields open for it.
-// Visitors almost always show an ID card, not a passport, so this only looks for the ID-card
-// MRZ layout (TD1: a 3-line strip on the back of the card, e.g. "IDCHEX...", "YYMMDD...",
-// "SURNAME<<GIVEN<NAMES<<<<<<<<<<<<<<<"). An earlier version required all three lines to come
-// through as an exact ~30-character match before trusting any of them — fragile in practice,
-// since the other two lines are packed with digits (document number, birth date, expiry) that
-// generic OCR misreads far more often (0/O, 1/I, 5/S, 8/B look-alikes, a dropped '<') than it
-// misreads the name line, which is nothing but uppercase letters and '<' filler. So this looks
-// for just ONE line that looks like a name line on its own — almost entirely A-Z and '<',
-// containing the '<<' surname/given-name separator — regardless of whether the other two lines
-// came through at all. Shared by the plain-text guess below and the word-position extractor,
-// which also uses it to locate the MRZ row on the card so it can be re-read at high zoom.
-// No longer requires a literal "<<" to be present: a real test against an actual card photo
-// showed the whole-card OCR pass can read a perfectly genuine MRZ name line without ever
-// producing two adjacent "<" characters (one chevron gets dropped, or misread as a stray
-// letter) even though the line is otherwise clearly an MRZ line. Rejecting it outright meant
-// never even trying to locate the MRZ region, so the zoomed-in refine pass this feeds never
-// got a chance to run at all.
-//
-// Dropping that check alone isn't safe by itself, though: testing against a real card showed
-// an all-caps, hyphenated printed line elsewhere on the card (a place name) can otherwise pass
-// the length/character-mix checks too, since removing spaces before this check is run strips
-// away the one thing that would normally disqualify it. Requiring a couple of literal "<"
-// characters (not necessarily adjacent) closes that gap: real MRZ lines are always padded with
-// several "<" fillers and keep at least a couple even under heavy noise, while ordinary
-// printed card text has none at all.
-function looksLikeMrzNameLine(l){
+// Lenient check on the whole-card pass (no whitelist there, so "<" may come out as
+// other symbols): mostly MRZ characters, a few "<", and no digits — the two other MRZ
+// lines are full of digits, the name line has none.
+function looksLikeNameLineCoarse(l){
   if(l.length < 12) return false;
-  const meaningful = (l.match(/[A-Z<]/g) || []).length;
-  if(meaningful / l.length < 0.9) return false; // almost entirely letters/filler, not prose or a label
-  if((l.match(/</g) || []).length < 2) return false; // real MRZ padding nearly always leaves some "<" behind
-  return (l.match(/[A-Z]/g) || []).length >= 4;
-}
-// Same shape of check as looksLikeMrzNameLine, but without requiring 4+ letters — used to find
-// the document-number and birth/expiry-date lines too (mostly digits), so all 3 TD1 lines can
-// be located together and handed to the real MRZ parser below, which needs all three.
-function looksLikeAnyMrzLine(l){
-  if(l.length < 15) return false;
-  const meaningful = (l.match(/[A-Z0-9<]/g) || []).length;
-  if(meaningful / l.length < 0.9) return false;
-  return (l.match(/</g) || []).length >= 2;
-}
-function parseMrzNameLine(l){
-  const cleaned = l.replace(/[^A-Z<]/g, ''); // drop any stray OCR noise character still mixed in
-  // Prefer splitting on a literal "<<" when it's there and looks trustworthy: it correctly
-  // keeps a multi-word surname (e.g. "DE<LA<CRUZ<<JUAN") together. But real OCR often drops
-  // one of the two chevrons at the surname/given-name boundary while leaving it intact further
-  // along (in the trailing padding, say) — when that happens, splitting on "<<" grabs the
-  // wrong boundary and dumps the whole name into the surname slot. A surname with more than a
-  // few internal words is the tell that this happened, since real surnames essentially never
-  // run that long.
-  const byDouble = cleaned.split('<<').map(p => p.replace(/<+$/,'')).filter(Boolean);
-  if(byDouble.length >= 2){
-    const surnameWords = byDouble[0].split(/<+/).filter(Boolean);
-    if(surnameWords.length <= 3){
-      return {
-        lastName: byDouble[0].replace(/</g,' ').trim(),
-        firstName: byDouble[1].replace(/</g,' ').trim(),
-      };
-    }
-  }
-  // Fall back to treating ANY run of one-or-more "<" as a word boundary, tolerant of a dropped
-  // chevron. Single-character fragments are dropped — a lone stray letter is almost always a
-  // misread chevron, not a real initial. A token made of just one letter repeated (e.g. "LLL")
-  // is dropped too — real testing against an actual card photo showed this is exactly what a
-  // blurry crop edge right at the start of the trailing "<" padding tends to produce; no real
-  // given name is a single letter repeated. Capped at 4 words: a genuine name rarely needs
-  // more, so anything beyond that is leftover padding noise that slipped through these filters.
-  const tokens = cleaned.split(/<+/)
-    .filter(t => t.length >= 2 && new Set(t).size > 1)
-    .slice(0, 4);
-  if(tokens.length < 2) return null;
-  return {
-    lastName: tokens[0],
-    firstName: tokens.slice(1).join(' '),
-  };
+  if(/[0-9]/.test(l)) return false;
+  const mrzChars = (l.match(/[A-Z<]/g) || []).length;
+  return mrzChars / l.length >= 0.8 && (l.match(/</g) || []).length >= 2;
 }
 
-function mrzGuess(lines){
-  const guess = {lastName:'', firstName:''};
-  let best = null, bestLetters = 0;
-  for(const raw of lines){
-    const l = raw.replace(/\s/g,'').toUpperCase();
-    if(!looksLikeMrzNameLine(l)) continue;
-    const letters = (l.match(/[A-Z]/g) || []).length;
-    if(letters > bestLetters){ bestLetters = letters; best = l; } // prefer the most letter-rich candidate
+// Lowest name-like line on the card (on an ID card the name line is the last one).
+function pickNameLine(lines){
+  let best = null;
+  for(const ln of lines){
+    const c = compactMrz(ln.text);
+    if(!looksLikeNameLineCoarse(c)) continue;
+    if(!best || ln.y0 > best.y0) best = { ...ln, compact: c };
   }
-  if(!best) return guess;
-  const parsed = parseMrzNameLine(best);
-  if(parsed){ guess.lastName = parsed.lastName; guess.firstName = parsed.firstName; }
-  return guess;
+  return best;
 }
 
-function looksLikeLabelLine(l){
-  // Reuses the same stopword list as extractNameTokens, so "is this a label/header line"
-  // and "what counts as noise within a line" stay in sync with each other.
-  const tokens = (l.match(/[A-Za-zÀ-ÿ]{2,}/g) || []).map(t=>t.toLowerCase());
-  return tokens.some(t => NAME_TOKEN_STOPWORDS.has(t));
+// NOM<<PRENOM<AUTRE<<<  ->  { lastName:'NOM', firstName:'PRENOM' }
+function parseMrzName(line){
+  let l = line;
+  const pass = l.match(/^P<[A-Z]{3}(.+)$/);   // passport: "P<" + issuing country before the name
+  if(pass) l = pass[1];
+  const sep = l.indexOf('<<');
+  if(sep < 1) return null;
+  const lastName = l.slice(0, sep).split('<').filter(Boolean).join(' ');
+  const firstName = l.slice(sep + 2).split('<').filter(Boolean)[0] || '';
+  if(!lastName) return null;
+  return { lastName, firstName };
 }
 
-function guessFieldsFromText(text){
-  const lines = text.split('\n').map(l=>l.trim()).filter(Boolean);
-  const guess = {lastName:'', firstName:''};
-
-  // ---------- 1) Label-based layout (most European ID cards: a label line, then the value on the next line) ----------
-  // English and French first (the ones that matter most), then German/Italian/Spanish as extras.
-  const LABELS = {
-    lastName: /\b(surname|last name|\bnom\b|nom de famille|cognome|apellido|nachname)\b/i,
-    firstName: /\b(given names?|first names?|forename|pr[ée]nom\(?s?\)?|vorname\(?n?\)?|nome\(?i?\)?)\b/i,
-  };
-  // extractNameTokens and its stopword list are defined once, above, and shared with the
-  // word-position-based extractor (bestTokensFromRow) so both apply the same noise/label
-  // filtering rules.
-
-  function findLabelValue(re, maxWords){
-    for(let i=0;i<lines.length;i++){
-      const m = re.exec(lines[i]);
-      if(m){
-        const afterColon = lines[i].split(/[:：]/)[1];
-        if(afterColon && afterColon.trim()){
-          const v = extractNameTokens(afterColon, maxWords);
-          if(v) return v;
-        }
-        // Some formats (e.g. France's 2021 biometric ID card) print the label and value on
-        // the same line with no colon at all, like "NOM / Surname DEMÉAUTIS" — try whatever
-        // follows the matched label text on that same line before moving to other lines.
-        const sameLineRest = lines[i].slice(m.index + m[0].length);
-        if(sameLineRest.trim()){
-          const v = extractNameTokens(sameLineRest, maxWords);
-          if(v) return v;
-        }
-        // Look a few lines ahead rather than stopping at the first one: the real value
-        // isn't always immediately below the label (an extra noise-only line sometimes
-        // sits in between), so skip any line that yields nothing after filtering, rather
-        // than accepting whatever line comes first.
-        for(let j=i+1;j<Math.min(i+5, lines.length);j++){
-          if(!lines[j]) continue;
-          const v = extractNameTokens(lines[j], maxWords);
-          if(v) return v;
-        }
-      }
-    }
-    return '';
+async function readWithWhitelist(worker, imageDataUrl, psm){
+  const prev = { tessedit_pageseg_mode: '3', tessedit_char_whitelist: '' };
+  try{
+    await worker.setParameters({ tessedit_pageseg_mode: psm, tessedit_char_whitelist: MRZ_NAME_WHITELIST });
+    const res = await worker.recognize(imageDataUrl);
+    return (res && res.data ? res.data.text : '') || '';
+  }finally{
+    try{ await worker.setParameters(prev); }catch(e){}
   }
-
-  if(!guess.lastName){
-    const v = findLabelValue(LABELS.lastName, 2); // many surnames are two words
-    if(v) guess.lastName = v;
-  }
-  if(!guess.firstName){
-    const v = findLabelValue(LABELS.firstName, 2);
-    if(v) guess.firstName = v;
-  }
-
-  // ---------- 2) MRZ fallback: only for whichever field the labelled fields above missed ----------
-  // (e.g. the photo only shows the back of the card / the passport's machine-readable strip).
-  if(!guess.lastName || !guess.firstName){
-    const mrz = mrzGuess(lines);
-    if(!guess.lastName && mrz.lastName) guess.lastName = mrz.lastName;
-    if(!guess.firstName && mrz.firstName) guess.firstName = mrz.firstName;
-  }
-
-  // ---------- 3) Fallback: first "Title Case Title Case" line anywhere on the card ----------
-  // Requires mixed case (a real printed name, e.g. "Grinman"), not ALL CAPS — which rules
-  // out the country-name header line ("SCHWEIZ SUISSE SVIZZERA...") matching by mistake.
-  if(!guess.lastName && !guess.firstName){
-    const nameLine = lines.find(l => /^[A-Z][a-z]+ [A-Z][a-z]+/.test(l) && !looksLikeLabelLine(l));
-    if(nameLine){
-      const bits = nameLine.split(' ');
-      guess.firstName = bits[0];
-      guess.lastName = bits.slice(1).join(' ');
-      // Flag this pair as a rough joint guess (not label-matched), so the caller can avoid
-      // combining just one half of it with a more reliable value found by another method —
-      // that mismatch is what previously caused a split surname across both fields.
-      guess.viaFallback = true;
-    }
-  }
-  return guess;
 }
 
-// ---------- Word/row-based extraction (primary method) ----------
-// Most French/Swiss/European ID cards and passports print fields as a label
-// line ("Nom", "Prénom(s)", "Date de naissance"/"Date of birth") followed by
-// the value on the next line, often with a second field (e.g. "Date of
-// expiry") printed right beside it in a second column. Plain text parsing
-// can't tell those two columns apart; this uses each word's actual position
-// on the card (from Tesseract's word-level output) to do it correctly, and
-// is far more robust to the kind of background-pattern noise these cards print.
-function flattenBlocksToWords(blocks){
-  const words = [];
-  for(const block of (blocks||[])){
-    for(const para of (block.paragraphs||[])){
-      for(const line of (para.lines||[])){
-        for(const w of (line.words||[])){
-          if(w && w.bbox) words.push({ text: w.text, conf: w.confidence, x0: w.bbox.x0, y0: w.bbox.y0, x1: w.bbox.x1, y1: w.bbox.y1 });
-        }
-      }
-    }
-  }
-  return words;
+// Re-read just the found line, zoomed in, with only A-Z and "<" allowed.
+async function readNameLineZoomed(worker, processedDataUrl, box){
+  const img = await loadImageEl(processedDataUrl);
+  const crop = cropAndUpscaleRegion(img, box, img.width, img.height);
+  if(!crop) return '';
+  return compactMrz(await readWithWhitelist(worker, crop, '7'));
 }
 
-// Tesseract's own line segmentation (block → paragraph → line → word) is far more reliable
-// than re-deriving "rows" ourselves from word y-coordinates — which matters most on an MRZ
-// strip, where the 3 lines sit very close together and a y-gap re-clustering can accidentally
-// merge two of them into one, especially given OCR noise. Using Tesseract's own lines directly
-// for MRZ detection avoids that failure mode entirely, since Tesseract already had to separate
-// the lines correctly in order to read each one's text in the first place.
+// Fallback when the whole-card pass found no name line: read the bottom third of the
+// photo (where the MRZ sits on the back of an ID card) and take its last name-like line.
+async function readBottomStrip(worker, processedDataUrl){
+  const img = await loadImageEl(processedDataUrl);
+  const box = { x0:0, y0:Math.round(img.height*0.6), x1:img.width, y1:img.height };
+  const c = document.createElement('canvas');
+  const scale = Math.min(3, 2400 / img.width);
+  c.width = Math.round(img.width*scale); c.height = Math.round((box.y1-box.y0)*scale);
+  c.getContext('2d').drawImage(img, 0, box.y0, img.width, box.y1-box.y0, 0, 0, c.width, c.height);
+  const text = await readWithWhitelist(worker, c.toDataURL('image/png'), '6');
+  const lines = text.split('\n').map(compactMrz).filter(isMrzNameLine);
+  return lines.length ? lines[lines.length-1] : '';
+}
+
 function flattenBlocksToLines(blocks){
   const lines = [];
   for(const block of (blocks||[])){
@@ -1174,135 +979,6 @@ function flattenBlocksToLines(blocks){
   return lines;
 }
 
-function clusterRows(words, gapPx){
-  const pts = words.map(w => ({...w, yc:(w.y0+w.y1)/2})).sort((a,b)=>a.yc-b.yc);
-  const rows = [];
-  let current = null;
-  for(const w of pts){
-    if(!current || (w.yc - current.lastYc) > gapPx){
-      current = { words: [], lastYc: w.yc };
-      rows.push(current);
-    }
-    current.words.push(w);
-    current.lastYc = w.yc;
-  }
-  rows.forEach(r => r.words.sort((a,b)=>a.x0-b.x0));
-  return rows;
-}
-
-function bestTokensFromRow(row, maxWords){
-  const text = row.words.map(w => w.text).join(' ');
-  return extractNameTokens(text, maxWords);
-}
-
-function rowBBox(row){
-  if(!row || !row.words || !row.words.length) return null;
-  return {
-    x0: Math.min(...row.words.map(w=>w.x0)),
-    y0: Math.min(...row.words.map(w=>w.y0)),
-    x1: Math.max(...row.words.map(w=>w.x1)),
-    y1: Math.max(...row.words.map(w=>w.y1)),
-  };
-}
-
-// English and French checked first (what matters most for this use case); German/Italian/
-// Spanish variants kept too since Swiss cards print in all of them side by side.
-const WORD_LABELS = {
-  lastName: /^(surname|name|nom|cognome|apellido|nachname)$/i,
-  firstName: /^(given|forename|pr[ée]nom\(?s?\)?|vorname\(?n?\)?|nome\(?i?\)?)$/i,
-};
-
-function guessFieldsFromWords(allWords, ocrLines){
-  const words = allWords.filter(w => w.text && /[A-Za-z0-9]/.test(w.text) && w.conf >= 30);
-  if(!words.length) return null;
-  const rows = clusterRows(words, 15);
-  const guess = { lastName:'', firstName:'' };
-
-  function findLabelRow(regex){
-    for(let i=0;i<rows.length;i++){
-      const match = rows[i].words.find(w => regex.test(w.text.replace(/[.:]+$/,'')));
-      if(match) return { rowIndex: i, word: match };
-    }
-    return null;
-  }
-
-  const lastNameLabel = findLabelRow(WORD_LABELS.lastName);
-  if(lastNameLabel && rows[lastNameLabel.rowIndex+1]){
-    const valueRow = rows[lastNameLabel.rowIndex+1];
-    guess.lastName = bestTokensFromRow(valueRow, 2); // many surnames are two words
-    guess.lastNameBox = rowBBox(valueRow); // kept so the caller can re-OCR just this row at high zoom
-  }
-  const firstNameLabel = findLabelRow(WORD_LABELS.firstName);
-  if(firstNameLabel && rows[firstNameLabel.rowIndex+1]){
-    const valueRow = rows[firstNameLabel.rowIndex+1];
-    guess.firstName = bestTokensFromRow(valueRow, 2);
-    guess.firstNameBox = rowBBox(valueRow);
-  }
-
-  // Also look for the MRZ name row (back of the card), independently of whether labels were
-  // found above — this gives the caller a bounding box it can re-OCR at high zoom, the same
-  // way it does for a labelled front-of-card row, which real testing showed matters just as
-  // much here: the MRZ's tiny monospace text is exactly where generic OCR drops or swaps a
-  // character (an "M" read as "N", a thin "I" dropped entirely).
-  //
-  // This uses Tesseract's OWN line segmentation (passed in as ocrLines) rather than the
-  // y-gap row-reclustering above: the MRZ's 3 lines sit extremely close together, and a real
-  // test showed that re-deriving rows from word y-coordinates can merge two of those lines
-  // into one, which then reads as garbage once cropped and re-OCR'd as "a single line".
-  // Tesseract already had to keep the lines apart correctly to read each one's text in the
-  // first place, so trusting its own line boxes instead avoids that failure mode. Falling
-  // back to our own row-clustering only if the caller didn't supply Tesseract's lines.
-  const mrzCandidates = (ocrLines && ocrLines.length)
-    ? ocrLines.map(l => ({ text: l.text, box: {x0:l.x0,y0:l.y0,x1:l.x1,y1:l.y1} }))
-    : rows.map(r => ({ text: r.words.map(w=>w.text).join(''), box: rowBBox(r) }));
-  let bestMrz = null, bestMrzLetters = 0;
-  for(const cand of mrzCandidates){
-    const joined = cand.text.replace(/\s/g,'').toUpperCase();
-    if(!looksLikeMrzNameLine(joined)) continue;
-    const letters = (joined.match(/[A-Z]/g) || []).length;
-    if(letters > bestMrzLetters){ bestMrzLetters = letters; bestMrz = { joined, box: cand.box }; }
-  }
-  if(bestMrz){
-    const parsed = parseMrzNameLine(bestMrz.joined);
-    if(parsed){
-      guess.mrzLastName = parsed.lastName;
-      guess.mrzFirstName = parsed.firstName;
-      guess.mrzBox = bestMrz.box;
-    }
-  }
-
-  // Also look for the full 3-line TD1 block (document number / birth+expiry / name), not just
-  // the name line alone: the real "mrz" parser below needs all three lines together, since it
-  // validates each field (including the name) by its fixed column position. A card's MRZ strip
-  // is always 3 consecutive, tightly-spaced lines, so among every line that looks MRZ-ish at
-  // all (this time without requiring many letters, since two of the three lines are mostly
-  // digits), find the 3 that sit closest together vertically.
-  if(ocrLines && ocrLines.length >= 3){
-    const anyMrz = ocrLines
-      .map(l => ({ text: l.text, box: {x0:l.x0,y0:l.y0,x1:l.x1,y1:l.y1} }))
-      .filter(c => looksLikeAnyMrzLine(c.text.replace(/\s/g,'').toUpperCase()))
-      .sort((a,b) => a.box.y0 - b.box.y0);
-    if(anyMrz.length >= 3){
-      let bestSpan = Infinity, bestTriple = null;
-      for(let i=0; i+2 < anyMrz.length; i++){
-        const triple = anyMrz.slice(i, i+3);
-        const span = triple[2].box.y1 - triple[0].box.y0;
-        if(span < bestSpan){ bestSpan = span; bestTriple = triple; }
-      }
-      if(bestTriple) guess.mrzBlock = bestTriple;
-    }
-  }
-  return guess;
-}
-
-// Reading the whole card at once keeps every name character small and surrounded by the
-// card's background security pattern, which is exactly where OCR misreads single letters
-// (an 'n' for an 'm', an 'i' for a 'l'). Once we know roughly where the name sits (from the
-// row position above), crop just that strip, blow it up several times larger, and run OCR on
-// it alone — reading the name "character by character" at high zoom, the way a person would
-// when a card is hard to read, rather than skimming the whole document in one pass. This is
-// tried for whichever of lastName/firstName we have a box for, and only replaces the coarse
-// guess when the result still looks like a plausible run of letters.
 function cropAndUpscaleRegion(img, box, canvasW, canvasH){
   const padX = Math.max(6, (box.x1-box.x0) * 0.04);
   const padY = Math.max(6, (box.y1-box.y0) * 0.35); // generous vertical pad: row clustering is approximate
@@ -1339,148 +1015,6 @@ function loadImageEl(dataUrl){
     img.onerror = reject;
     img.src = dataUrl;
   });
-}
-
-const NAME_WHITELIST = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-  + "ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝàáâãäåæçèéêëìíîïðñòóôõöøùúûüýÿ "
-  + "'-";
-
-// Cleans a focused single-line recognition result down to letters/spaces/hyphens/apostrophes
-// only, since a tight crop can still pick up a stray border or security-pattern fragment.
-function cleanFocusedResult(text){
-  const cleaned = (text || '').replace(/[^A-Za-zÀ-ÿ'\- ]/g, ' ').replace(/\s+/g,' ').trim();
-  const letters = (cleaned.match(/[A-Za-zÀ-ÿ]/g) || []).length;
-  if(letters < 2) return '';
-  return cleaned;
-}
-
-// A focused, zoomed-in re-read should only ever REFINE the coarse whole-card guess, never
-// replace it with something unrelated — if the crop region was wrong (a merged row, a stray
-// icon, a blank strip) the re-read can come back as confident-looking nonsense ("CCCCCLLLL")
-// that has nothing to do with the real name. Comparing letter-for-letter overlap against the
-// coarse guess catches that: a genuine correction (a swapped or added/dropped letter or two)
-// keeps most of its characters in common with the original; a bad crop usually doesn't.
-function roughlyMatches(refined, coarse){
-  if(!refined || !coarse) return false;
-  const a = refined.toUpperCase().replace(/[^A-ZÀ-ÿ]/g,'');
-  const b = coarse.toUpperCase().replace(/[^A-ZÀ-ÿ]/g,'');
-  if(!a || !b) return false;
-  if(Math.abs(a.length - b.length) > Math.max(2, Math.ceil(b.length * 0.4))) return false;
-  const counts = {};
-  for(const c of b) counts[c] = (counts[c]||0) + 1;
-  let overlap = 0;
-  for(const c of a){ if(counts[c] > 0){ overlap++; counts[c]--; } }
-  return overlap / Math.max(a.length, b.length) >= 0.5;
-}
-
-async function refineNameRegions(worker, processedDataUrl, boxes){
-  const out = {};
-  let img;
-  try{ img = await loadImageEl(processedDataUrl); }catch(e){ return out; }
-  const prevParams = { tessedit_pageseg_mode: '6', tessedit_char_whitelist: '' };
-  try{
-    for(const field of ['lastName','firstName']){
-      const box = boxes[field];
-      if(!box) continue;
-      const cropped = cropAndUpscaleRegion(img, box, img.width, img.height);
-      if(!cropped) continue;
-      await worker.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: NAME_WHITELIST });
-      const res = await worker.recognize(cropped);
-      const cleaned = cleanFocusedResult(res && res.data ? res.data.text : '');
-      if(cleaned) out[field] = cleaned;
-    }
-  }catch(e){
-    // A failed focused pass just means we keep the coarser whole-card guess — not fatal.
-  }finally{
-    try{ await worker.setParameters(prevParams); }catch(e){}
-  }
-  return out;
-}
-
-// Same idea as refineNameRegions, but for the MRZ name row specifically: restricted to the
-// exact character set the MRZ actually uses (A-Z and '<', no lowercase, no digits, no accents)
-// instead of the broader name whitelist, since real testing showed the MRZ's tiny monospace
-// text is exactly where a general-purpose OCR pass drops or swaps a character.
-async function refineMrzRegion(worker, processedDataUrl, box){
-  let img;
-  try{ img = await loadImageEl(processedDataUrl); }catch(e){ return null; }
-  const cropped = cropAndUpscaleRegion(img, box, img.width, img.height);
-  if(!cropped) return null;
-  const prevParams = { tessedit_pageseg_mode: '6', tessedit_char_whitelist: '' };
-  try{
-    await worker.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ<' });
-    const res = await worker.recognize(cropped);
-    const cleaned = ((res && res.data ? res.data.text : '') || '').toUpperCase().replace(/\s/g,'');
-    if(!looksLikeMrzNameLine(cleaned)) return null;
-    return parseMrzNameLine(cleaned);
-  }catch(e){
-    return null;
-  }finally{
-    try{ await worker.setParameters(prevParams); }catch(e){}
-  }
-}
-
-// Re-reads one MRZ line at high zoom with the FULL MRZ character set (letters, digits and
-// "<" — the document-number and birth/expiry lines need digits too, unlike the name-only
-// whitelist above) and returns the raw cleaned text, without parsing it itself. Used to feed
-// all 3 TD1 lines to the real "mrz" parser below.
-async function refineMrzLineRaw(worker, processedDataUrl, box){
-  let img;
-  try{ img = await loadImageEl(processedDataUrl); }catch(e){ return null; }
-  const cropped = cropAndUpscaleRegion(img, box, img.width, img.height);
-  if(!cropped) return null;
-  const prevParams = { tessedit_pageseg_mode: '6', tessedit_char_whitelist: '' };
-  try{
-    await worker.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<' });
-    const res = await worker.recognize(cropped);
-    return ((res && res.data ? res.data.text : '') || '').toUpperCase().replace(/\s/g,'');
-  }catch(e){
-    return null;
-  }finally{
-    try{ await worker.setParameters(prevParams); }catch(e){}
-  }
-}
-
-// The real MRZ parser (see loadMrzLib above) requires each line to be exactly the standard
-// width for its format (30 characters for a TD1 ID card) — real OCR essentially never produces
-// that exactly, so pad short lines with the MRZ's own filler character and trim long ones
-// before handing them over, rather than rejecting a line just for being a character or two off.
-function padMrzLine(l, width){
-  if(l.length >= width) return l.slice(0, width);
-  return l + '<'.repeat(width - l.length);
-}
-
-// Runs all 3 TD1 lines through the real "mrz" package (ICAO 9303 parser with proper
-// checksum/field validation) instead of our own regex guessing, when it loaded successfully.
-// Its lastName/firstName fields have no check digit of their own in the TD1 spec, so they're
-// read straight from their fixed column position regardless of whether the OTHER fields
-// (document number, dates) pass their own checksums — meaning a garbled date line elsewhere
-// doesn't stop the name from coming through correctly.
-//
-// One real limitation found by testing against an actual noisy card photo: the library's own
-// name-field parsing (checked directly in its source) finds the surname/given-name boundary
-// the exact same way our own code originally did — by cutting at the first literal "<<" — so
-// it inherits the same weak point when OCR drops one of the two chevrons: the whole name can
-// fall into the surname field. Our own parseMrzNameLine has a fallback for exactly that case,
-// so when the library's lastName comes back suspiciously long (more words than a real surname
-// usually has — the same tell used in that fallback), the library's result is treated as
-// unreliable here too, and the caller falls back to our own, more tolerant parsing instead.
-function parseMrzBlockWithLibrary(lines){
-  if(!mrzParseFn) return null;
-  try{
-    const padded = lines.map(l => padMrzLine(l, 30)); // TD1: 3 lines of 30 characters
-    const result = mrzParseFn(padded);
-    const lastNameDetail = (result.details||[]).find(d => d.field === 'lastName');
-    const firstNameDetail = (result.details||[]).find(d => d.field === 'firstName');
-    if(lastNameDetail && lastNameDetail.valid && firstNameDetail && firstNameDetail.valid){
-      const lastName = result.fields.lastName, firstName = result.fields.firstName;
-      if(lastName.split(/\s+/).filter(Boolean).length > 3) return null; // likely over-grabbed
-      return { lastName, firstName };
-    }
-    return null;
-  }catch(e){
-    return null;
-  }
 }
 
 function preprocessForOCR(dataUrl){
@@ -1529,180 +1063,63 @@ async function runOCR(dataUrl){
   wizard.ocrRunning = true;
   refreshScanButtonsIfOnStep1();
   const statusEl = ()=> document.getElementById('ocrStatus');
-  if(statusEl()) statusEl().textContent = 'Préparation de l’image…';
-  // Poll window.__ocrLastProgress while we wait on the (possibly still-warming) worker,
-  // so the status line keeps updating even during the one-time engine/model download.
+  const setStatus = (t)=>{ const el = statusEl(); if(el) el.textContent = t; };
+  setStatus('Préparation de l’image…');
   const pollTimer = setInterval(()=>{
-    const el = statusEl();
     const m = window.__ocrLastProgress;
-    if(el && m && m.status){
+    if(m && m.status === 'loading language traineddata'){
       const pct = (typeof m.progress === 'number') ? ` ${Math.round(m.progress*100)}%` : '';
-      const label = m.status === 'recognizing text' ? 'Lecture du document'
-        : m.status === 'loading language traineddata' ? 'Téléchargement du lecteur (premier scan uniquement)'
-        : m.status;
-      el.textContent = label + pct + '…';
+      setStatus('Téléchargement du lecteur (premier scan uniquement)' + pct + '…');
     }
   }, 300);
-  // Safety net: if the OCR engine/model never finishes loading (slow or blocked network,
-  // ad-blocker interfering with the CDN, etc.) this makes sure the person is never stuck
-  // waiting forever with Continue disabled — after 25s we give up and let them carry on
-  // manually, same as any other scan failure.
+  // Never leave the person stuck: after 25 s give up and go to manual entry.
   let timedOut = false;
   const timeoutId = setTimeout(()=>{ timedOut = true; }, 25000);
   function timeoutGuard(promise){
-    let checkInterval;
-    const guard = new Promise((_, reject)=>{
-      checkInterval = setInterval(()=>{
-        if(timedOut){ reject(new Error('ocr-timeout')); }
-      }, 250);
-    });
-    return Promise.race([promise, guard]).finally(()=> clearInterval(checkInterval));
+    let iv;
+    const guard = new Promise((_, reject)=>{ iv = setInterval(()=>{ if(timedOut) reject(new Error('ocr-timeout')); }, 250); });
+    return Promise.race([promise, guard]).finally(()=> clearInterval(iv));
   }
+  let g = null;
   try{
     const processed = await preprocessForOCR(dataUrl);
-    if(statusEl()) statusEl().textContent = 'Chargement du lecteur… (le premier scan peut prendre 15–30 s, ensuite c’est immédiat)';
+    setStatus('Chargement du lecteur… (le premier scan peut prendre 15–30 s, ensuite c’est immédiat)');
     const worker = await timeoutGuard(warmOcrWorker());
+    setStatus('Recherche de la ligne du nom…');
     const result = await timeoutGuard(worker.recognize(processed, {}, { blocks: true }));
-    const text = result && result.data ? result.data.text : '';
-    const blocks = result && result.data ? result.data.blocks : null;
-    wizard.ocrText = text;
+    const lines = flattenBlocksToLines(result && result.data ? result.data.blocks : null);
+    const cand = pickNameLine(lines);
 
-    // MRZ (machine-readable zone) parsing works fine on plain text and always gets tried first,
-    // since it's the most reliable signal when present (passports, some national ID card backs).
-    const textGuess = guessFieldsFromText(text);
-    const words = flattenBlocksToWords(blocks);
-    const ocrLines = flattenBlocksToLines(blocks);
-    const wordGuess = words.length ? guessFieldsFromWords(words, ocrLines) : null;
-
-    // Prefer the word/position-based guess (handles label+value layouts correctly). If it
-    // found at least one field, only borrow the other from the text-based guess when that
-    // text-based value came from genuine label matching — never from its last-resort
-    // "two title-case words" fallback, since that fallback produces both fields as a single
-    // joint guess and using just one half of it (while discarding the other half in favor of
-    // the word-based value) is exactly what caused a two-word surname to get split across
-    // both fields with the real first name never making it in.
-    const g = { lastName:'', firstName:'' };
-    let usedMrz = false;
-    if(wordGuess && (wordGuess.lastName || wordGuess.firstName)){
-      g.lastName = wordGuess.lastName || (!textGuess.viaFallback && textGuess.lastName) || '';
-      g.firstName = wordGuess.firstName || (!textGuess.viaFallback && textGuess.firstName) || '';
-    } else if(wordGuess && (wordGuess.mrzLastName || wordGuess.mrzFirstName)){
-      // No labelled front-of-card fields found (e.g. the photo is of the back of the card) —
-      // fall back to the MRZ. The word-position version is preferred over the plain-text one
-      // specifically because it carries a bounding box, letting the focused re-read below zoom
-      // into just that row for better character accuracy.
-      g.lastName = wordGuess.mrzLastName || '';
-      g.firstName = wordGuess.mrzFirstName || '';
-      usedMrz = true;
-    } else {
-      g.lastName = textGuess.lastName;
-      g.firstName = textGuess.firstName;
+    let line = '';
+    if(cand){
+      setStatus('Lecture de la ligne du nom, lettre par lettre…');
+      try{ line = await timeoutGuard(readNameLineZoomed(worker, processed, cand)); }catch(e){ line = ''; }
+      if(!isMrzNameLine(line)) line = isMrzNameLine(cand.compact) ? cand.compact : '';
     }
-
-    // Second pass: now that we roughly know where each name sits on the card (from the word
-    // positions above), zoom into just that row and read it again on its own — much more
-    // accurate per-character than reading the whole card in one shot, since the name is no
-    // longer small and crowded against the background security pattern. Only overrides the
-    // coarse guess when this focused read still looks like a plausible name.
-    if(statusEl()) statusEl().textContent = 'Vérification du nom, lettre par lettre…';
-    if(usedMrz){
-      // Prefer the real, checksum-validated "mrz" library when it's available and we found
-      // all 3 TD1 lines: re-read each one at high zoom with the full MRZ character set (not
-      // just letters), then let the library extract the name fields by their fixed column
-      // position rather than guessing at where one field ends and the next begins with regex.
-      let usedLibrary = false;
-      if(wordGuess && wordGuess.mrzBlock && wordGuess.mrzBlock.length === 3){
-        try{
-          await timeoutGuard(loadMrzLib());
-        }catch(e){ /* CDN unreachable — fall through to the regex-based path below */ }
-        if(mrzParseFn){
-          try{
-            const rawLines = await timeoutGuard(Promise.all(
-              wordGuess.mrzBlock.map(l => refineMrzLineRaw(worker, processed, l.box))
-            ));
-            if(rawLines.every(l => l)){
-              const viaLibrary = parseMrzBlockWithLibrary(rawLines);
-              if(viaLibrary){
-                g.lastName = viaLibrary.lastName; g.firstName = viaLibrary.firstName;
-                usedLibrary = true;
-              }
-            }
-          }catch(e){ /* timed out or failed — fall through */ }
-        }
-      }
-      if(!usedLibrary && wordGuess && wordGuess.mrzBox){
-        try{
-          const refinedMrz = await timeoutGuard(refineMrzRegion(worker, processed, wordGuess.mrzBox));
-          // Unlike the front-of-card refine below, this isn't compared against the coarse MRZ
-          // guess before being accepted: real testing showed the coarse whole-card pass can
-          // mangle the MRZ badly enough (merging two words together entirely when a chevron is
-          // lost) that requiring similarity to it would reject a correct, zoomed-in reading
-          // just because the coarse baseline it's being compared to was itself wrong — the
-          // opposite of what the check is for. refineMrzRegion already requires the zoomed
-          // text to independently pass looksLikeMrzNameLine and parseMrzNameLine (right
-          // length, mostly MRZ characters, several "<" fillers, splits into a real name) before
-          // returning anything at all, which is what actually guards against a bad crop
-          // producing unrelated nonsense.
-          if(refinedMrz){
-            g.lastName = refinedMrz.lastName; g.firstName = refinedMrz.firstName;
-          }
-        }catch(e){
-          // Timed out or failed — keep the coarse MRZ reading from above, which already worked.
-        }
-      }
-    } else {
-      const boxes = {};
-      if(wordGuess && wordGuess.lastNameBox) boxes.lastName = wordGuess.lastNameBox;
-      if(wordGuess && wordGuess.firstNameBox) boxes.firstName = wordGuess.firstNameBox;
-      if(Object.keys(boxes).length){
-        try{
-          const refined = await timeoutGuard(refineNameRegions(worker, processed, boxes));
-          if(refined.lastName && (!g.lastName || roughlyMatches(refined.lastName, g.lastName))) g.lastName = refined.lastName;
-          if(refined.firstName && (!g.firstName || roughlyMatches(refined.firstName, g.firstName))) g.firstName = refined.firstName;
-        }catch(e){
-          // Timed out or failed — keep the whole-card guess from above, which already worked.
-        }
-      }
+    if(!line){
+      setStatus('Lecture du bas de la carte…');
+      try{ line = await timeoutGuard(readBottomStrip(worker, processed)); }catch(e){ line = ''; }
     }
-    clearInterval(pollTimer);
-    clearTimeout(timeoutId);
-    // Only the first given name is kept ("Jean Marc Paul" -> "Jean"; "Jean-Marc" stays whole).
-    g.firstName = (g.firstName||'').trim().split(/\s+/)[0] || '';
-    g.lastName = (g.lastName||'').trim().replace(/\s+/g,' ');
-    wizard.ocrGuess = g;
-    const foundSomething = g.firstName || g.lastName;
-    wizard.ocrRunning = false;
-    refreshScanButtonsIfOnStep1();
-    if(statusEl()){
-      statusEl().textContent = foundSomething
-        ? 'Scan terminé.'
-        : 'Nom ou prénom illisible — saisie manuelle.';
-    }
-    // Both names read: register the visit right away and show the record page.
-    // Otherwise fall back to typing the missing part.
-    if(wizard.step === 1 && document.getElementById('wizOverlay')){
-      if(g.lastName && g.firstName){
-        wizard.lastName = g.lastName; wizard.firstName = g.firstName;
-        saveVisitor();
-        wizard.step = 3; renderWizardStep();
-      } else {
-        setTimeout(()=>{ if(wizard.step === 1){ wizard.step = 2; renderWizardStep(); } }, 1200);
-      }
-    }
+    wizard.mrzLine = line;
+    g = line ? parseMrzName(line) : null;
   }catch(e){
-    clearInterval(pollTimer);
-    clearTimeout(timeoutId);
-    wizard.ocrGuess = null;
-    wizard.ocrRunning = false;
-    refreshScanButtonsIfOnStep1();
-    if(statusEl()){
-      statusEl().textContent = (e && e.message === 'ocr-timeout')
-        ? 'Le lecteur met trop de temps à charger — saisie manuelle.'
-        : 'Lecture impossible — saisie manuelle.';
-    }
-    if(wizard.step === 1 && document.getElementById('wizOverlay')){
-      setTimeout(()=>{ if(wizard.step === 1){ wizard.step = 2; renderWizardStep(); } }, 1500);
-    }
+    g = null;
+  }
+  clearInterval(pollTimer);
+  clearTimeout(timeoutId);
+  wizard.ocrGuess = g || {};
+  wizard.ocrRunning = false;
+  refreshScanButtonsIfOnStep1();
+  if(!(wizard.step === 1 && document.getElementById('wizOverlay'))) return;
+  if(g && g.lastName && g.firstName){
+    // Name line read: register the visit right away and show the record page.
+    wizard.lastName = g.lastName; wizard.firstName = g.firstName;
+    saveVisitor();
+    wizard.step = 3; renderWizardStep();
+  } else {
+    setStatus(timedOut ? 'Le lecteur met trop de temps à charger — saisie manuelle.'
+                       : 'Ligne du nom illisible — saisie manuelle.');
+    setTimeout(()=>{ if(wizard.step === 1){ wizard.step = 2; renderWizardStep(); } }, 1500);
   }
 }
 
@@ -1739,7 +1156,7 @@ function stepDoneHtml(){
       <div style="margin-top:20px;">
         ${wizard.checkOut
           ? `<button class="btn btn-ghost" disabled>Départ enregistré</button>`
-          : `<button class="btn btn-out" id="recCheckout" style="font-size:17px;padding:16px;">Check-out</button>`}
+          : `<button class="btn btn-checkout" id="recCheckout" style="font-size:17px;padding:16px;">Check-out</button>`}
       </div>
     </div>`;
 }
