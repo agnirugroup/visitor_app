@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="fr">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no">
@@ -10,7 +10,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Visitor Check-In</title>
+<title>Accueil visiteurs</title>
 <style>
   :root{
     --bg:#f5f6f8; --panel:#ffffff; --ink:#1c2430; --ink-dim:#6b7684;
@@ -46,17 +46,17 @@
 <div class="app">
   <div class="topbar">
     <div>
-      <h1>Front Desk</h1>
+      <h1>Accueil</h1>
       <div class="sub" id="dateLabel"></div>
     </div>
     <div class="nav">
-      <button data-view="dashboard" class="active">This week</button>
-      <button data-view="history">By month</button>
+      <button data-view="dashboard" class="active">Cette semaine</button>
+      <button data-view="history">Par mois</button>
     </div>
   </div>
 
   <div class="main" id="main"></div>
-  <button class="fab" id="newVisitorBtn">+ New Visitor</button>
+  <button class="fab" id="newVisitorBtn">+ Nouveau visiteur</button>
 </div>
 
 <!-- ======================= MODAL / OVERLAY SYSTEM ======================= -->
@@ -180,7 +180,7 @@
 // front desk can keep running an old version after an update. On open (and whenever the
 // page comes back to the foreground) fetch the live file, bypassing the cache, and reload
 // if its version differs from the one running.
-const APP_VERSION = '2026-12-10.2';
+const APP_VERSION = '2026-12-10.3';
 (function(){
   function check(){
     const base = location.href.split('#')[0].split('?')[0];
@@ -217,8 +217,8 @@ function askConfirm(message, okLabel){
       <div class="confirm-box">
         <p>${message}</p>
         <div class="confirm-row">
-          <button class="btn btn-ghost btn-sm" id="cfCancel" style="flex:1">Cancel</button>
-          <button class="btn btn-primary btn-sm" id="cfOk" style="flex:1">${okLabel || 'Confirm'}</button>
+          <button class="btn btn-ghost btn-sm" id="cfCancel" style="flex:1">Annuler</button>
+          <button class="btn btn-primary btn-sm" id="cfOk" style="flex:1">${okLabel || 'Confirmer'}</button>
         </div>
       </div>`;
     ov.classList.remove('hidden');
@@ -236,11 +236,11 @@ function initials(first, last){
 function fmtTime(ts){
   if(!ts) return '—';
   const d = new Date(ts);
-  return d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+  return d.toLocaleTimeString('fr-CH', {hour:'2-digit', minute:'2-digit'});
 }
 function fmtDate(ts){
   const d = new Date(ts);
-  return d.toLocaleDateString([], {weekday:'long', month:'long', day:'numeric'});
+  return d.toLocaleDateString('fr-CH', {weekday:'long', month:'long', day:'numeric'});
 }
 function sameDay(ts, ref){
   const a = new Date(ts), b = new Date(ref);
@@ -268,18 +268,18 @@ function startOfWeek(ts){
 }
 function dayLabel(ts){
   const now = Date.now();
-  if(sameDay(ts, now)) return 'Today';
-  if(sameDay(ts, now - 86400000)) return 'Yesterday';
-  return new Date(ts).toLocaleDateString([], {weekday:'long', day:'numeric', month:'long'});
+  if(sameDay(ts, now)) return 'Aujourd’hui';
+  if(sameDay(ts, now - 86400000)) return 'Hier';
+  return new Date(ts).toLocaleDateString('fr-CH', {weekday:'long', day:'numeric', month:'long'});
 }
 // One visitor line, shared by the week and month views.
 function visitorRowHtml(v, now, opts){
   opts = opts || {};
   const late = isLate(v, now);
-  const right = v.checkOut ? `<span class="pill pill-out">Out</span>`
+  const right = v.checkOut ? `<span class="pill pill-out">Parti</span>`
     : `<button class="btn ${late?'btn-out':'btn-primary'} btn-sm" onclick="handleCheckout('${v.id}')">Check-out</button>`;
-  const when = (opts.showDate ? new Date(v.checkIn).toLocaleDateString([], {day:'numeric', month:'short'}) + ' · ' : '')
-    + `${fmtTime(v.checkIn)} → ${v.checkOut ? fmtTime(v.checkOut) : (late ? 'no check-out' : 'still in')}`;
+  const when = (opts.showDate ? new Date(v.checkIn).toLocaleDateString('fr-CH', {day:'numeric', month:'short'}) + ' · ' : '')
+    + `${fmtTime(v.checkIn)} → ${v.checkOut ? fmtTime(v.checkOut) : (late ? 'pas de check-out' : 'encore là')}`;
   return `
     <div class="visitor-row ${late?'late':''}">
       <div class="avatar" ${v.checkOut?'style="background:#eef0f3;color:var(--ink-dim);"':''}>${esc(initials(v.firstName, v.lastName))}</div>
@@ -303,19 +303,19 @@ function renderDashboard(){
 
   let html = '';
   if(older.length){
-    html += `<div class="section-title" style="color:var(--danger);">Check-out missing (${older.length})</div>`;
+    html += `<div class="section-title" style="color:var(--danger);">Check-out manquant (${older.length})</div>`;
     html += `<div class="card" style="padding:4px 16px;">${older.map(v=>visitorRowHtml(v, now, {showDate:true})).join('')}</div>`;
   }
 
-  html += `<div class="section-title">Currently in building (${inside.length})</div>`;
+  html += `<div class="section-title">Actuellement présents (${inside.length})</div>`;
   html += `<div class="card" style="padding:4px 16px;">`;
-  html += inside.length ? inside.map(v=>visitorRowHtml(v, now)).join('') : `<div class="empty">No visitors checked in right now.</div>`;
+  html += inside.length ? inside.map(v=>visitorRowHtml(v, now)).join('') : `<div class="empty">Aucun visiteur présent pour le moment.</div>`;
   html += `</div>`;
 
-  html += `<div class="section-title">This week (${week.length})</div>`;
+  html += `<div class="section-title">Cette semaine (${week.length})</div>`;
   html += `<div class="card" style="padding:4px 16px 8px;">`;
   if(!week.length){
-    html += `<div class="empty">No visits yet this week.</div>`;
+    html += `<div class="empty">Aucune visite cette semaine.</div>`;
   } else {
     let lastDay = '';
     week.forEach(v=>{
@@ -325,17 +325,17 @@ function renderDashboard(){
     });
   }
   html += `</div>`;
-  html += `<div style="text-align:center;font-size:12.5px;color:var(--ink-dim);margin-top:4px;">Older visits are in <a href="#" id="toMonths" style="color:var(--accent);font-weight:600;">By month</a></div>`;
+  html += `<div style="text-align:center;font-size:12.5px;color:var(--ink-dim);margin-top:4px;">Les visites plus anciennes sont dans <a href="#" id="toMonths" style="color:var(--accent);font-weight:600;">Par mois</a></div>`;
 
   html += `<div style="text-align:center;font-size:12.5px;color:var(--ink-dim);margin-top:14px;">
-      Visitors not checked out turn red after
+      Les visiteurs sans check-out passent en rouge après
       <input type="time" id="eodInput" value="${esc(Store.getEndOfDay())}" style="font:inherit;border:1px solid var(--line);border-radius:8px;padding:3px 6px;background:#fff;">
     </div>
     <div style="text-align:center;font-size:11px;color:#b7bec8;margin-top:10px;">version ${APP_VERSION}</div>`;
   document.getElementById('main').innerHTML = html;
   document.getElementById('toMonths').onclick = (e)=>{ e.preventDefault(); setView('history'); };
   document.getElementById('eodInput').onchange = (e)=>{
-    if(e.target.value){ Store.setEndOfDay(e.target.value); renderDashboard(); showToast('End of day set to ' + e.target.value); }
+    if(e.target.value){ Store.setEndOfDay(e.target.value); renderDashboard(); showToast('Fin de journée réglée à ' + e.target.value); }
   };
 }
 
@@ -347,11 +347,11 @@ function askDepartureTime(v){
     const def = (()=>{ const d = new Date(endOfDayFor(v.checkIn)); return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); })();
     ov.innerHTML = `
       <div class="confirm-box">
-        <p>Departure time for <b>${esc(v.firstName)} ${esc(v.lastName)}</b><br>
-          <span style="font-size:13px;color:var(--ink-dim);">${new Date(v.checkIn).toLocaleDateString()} · arrived ${fmtTime(v.checkIn)}</span></p>
+        <p>Heure de départ de <b>${esc(v.firstName)} ${esc(v.lastName)}</b><br>
+          <span style="font-size:13px;color:var(--ink-dim);">${new Date(v.checkIn).toLocaleDateString('fr-CH')} · arrivée à ${fmtTime(v.checkIn)}</span></p>
         <input type="time" id="cfTime" value="${def}" style="font-size:18px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;margin-bottom:16px;">
         <div class="confirm-row">
-          <button class="btn btn-ghost btn-sm" id="cfCancel" style="flex:1">Cancel</button>
+          <button class="btn btn-ghost btn-sm" id="cfCancel" style="flex:1">Annuler</button>
           <button class="btn btn-primary btn-sm" id="cfOk" style="flex:1">Check-out</button>
         </div>
       </div>`;
@@ -374,7 +374,7 @@ window.handleCheckout = async function(id){
   if(!v) return;
   let when;
   if(sameDay(v.checkIn, Date.now())){
-    const ok = await askConfirm(`Check out <b>${esc(v.firstName)} ${esc(v.lastName)}</b> now (${fmtTime(Date.now())})?`, "Check-out");
+    const ok = await askConfirm(`Enregistrer le départ de <b>${esc(v.firstName)} ${esc(v.lastName)}</b> maintenant (${fmtTime(Date.now())}) ?`, "Check-out");
     if(!ok) return;
     when = Date.now();
   } else {
@@ -383,7 +383,7 @@ window.handleCheckout = async function(id){
   }
   v.checkOut = when;
   Store.setVisitors(all);
-  showToast(`${v.firstName} ${v.lastName} checked out · ${fmtTime(when)}`);
+  showToast(`Départ de ${v.firstName} ${v.lastName} · ${fmtTime(when)}`);
   setView(currentView);
 };
 
@@ -409,22 +409,22 @@ function renderHistory(){
   });
   if(!openMonths.size) openMonths.add(monthKey(now));
 
-  let html = `<div class="section-title">Visitors by month</div>`;
-  if(!groups.length) html += `<div class="card"><div class="empty">No visits recorded yet.</div></div>`;
+  let html = `<div class="section-title">Visiteurs par mois</div>`;
+  if(!groups.length) html += `<div class="card"><div class="empty">Aucune visite enregistrée.</div></div>`;
   groups.forEach(g=>{
     const [y,m] = g.key.split('-').map(Number);
-    const name = new Date(y, m-1, 1).toLocaleDateString([], {month:'long', year:'numeric'});
+    const name = new Date(y, m-1, 1).toLocaleDateString('fr-CH', {month:'long', year:'numeric'});
     const missing = g.visits.filter(v=>isLate(v, now)).length;
     html += `
       <details class="month" data-key="${g.key}" ${openMonths.has(g.key)?'open':''}>
         <summary>
           <span class="m-name">${esc(name)}</span>
-          ${missing?`<span class="pill pill-late">${missing} no check-out</span>`:''}
-          <span class="m-count">${g.visits.length} visitor${g.visits.length>1?'s':''}</span>
+          ${missing?`<span class="pill pill-late">${missing} sans check-out</span>`:''}
+          <span class="m-count">${g.visits.length} visiteur${g.visits.length>1?'s':''}</span>
           <span class="m-chev">›</span>
         </summary>
         <div class="m-body">
-          <div style="margin-bottom:6px;"><button class="btn btn-ghost btn-sm" data-csv="${g.key}">Copy ${esc(name)} as CSV</button></div>
+          <div style="margin-bottom:6px;"><button class="btn btn-ghost btn-sm" data-csv="${g.key}">Copier ${esc(name)} pour Excel</button></div>
           ${g.visits.map(v=>visitorRowHtml(v, now, {showDate:true})).join('')}
         </div>
       </details>`;
@@ -437,14 +437,14 @@ function renderHistory(){
   document.querySelectorAll('[data-csv]').forEach(btn=>{
     btn.onclick = async ()=>{
       const k = btn.dataset.csv;
-      const rows = [["Last name","First name","Date","Check-in","Check-out"]];
+      const rows = [["Nom","Prénom","Date","Arrivée","Départ"]];
       Store.getVisitors().filter(v=>monthKey(v.checkIn)===k).sort((a,b)=>a.checkIn-b.checkIn).forEach(v=>{
-        rows.push([v.lastName, v.firstName, new Date(v.checkIn).toLocaleDateString(),
-          fmtTime(v.checkIn), v.checkOut?fmtTime(v.checkOut):'MISSING']);
+        rows.push([v.lastName, v.firstName, new Date(v.checkIn).toLocaleDateString('fr-CH'),
+          fmtTime(v.checkIn), v.checkOut?fmtTime(v.checkOut):'MANQUANT']);
       });
       const csv = rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
-      try{ await navigator.clipboard.writeText(csv); showToast('Copied — paste into Excel or Sheets'); }
-      catch(e){ showToast('Could not copy — try again'); }
+      try{ await navigator.clipboard.writeText(csv); showToast('Copié — collez dans Excel'); }
+      catch(e){ showToast('Copie impossible — réessayez'); }
     };
   });
 }
@@ -499,7 +499,7 @@ function openNewVisitor(){
     <div class="overlay" id="wizOverlay">
       <div class="sheet">
         <div class="sheet-head">
-          <h2>New Visitor</h2>
+          <h2>Nouveau visiteur</h2>
           <button class="close-x" onclick="closeWizard()">✕</button>
         </div>
         <div class="step-dots" id="stepDots"></div>
@@ -527,7 +527,7 @@ function renderWizardStep(){
   if(wizard.step === 2) body.innerHTML = stepFormHtml();
   if(wizard.step === 3) body.innerHTML = stepDoneHtml();
   const h = document.querySelector('#wizOverlay .sheet-head h2');
-  if(h) h.textContent = wizard.step === 3 ? 'Visitor registered' : 'New Visitor';
+  if(h) h.textContent = wizard.step === 3 ? 'Visiteur enregistré' : 'Nouveau visiteur';
   wireStep();
 }
 
@@ -536,19 +536,19 @@ function stepScanHtml(){
   return `
     <div class="scan-box" id="scanBox">
       ${wizard.idPhoto ? `<img src="${wizard.idPhoto}"><div class="ocr-status" id="ocrStatus"></div>`
-        : `<div class="scan-icon">🪪</div><div style="font-weight:700;margin-bottom:4px;">Scan visitor ID</div>
-           <div style="font-size:13px;color:var(--ink-dim);">Photo of the ID card or passport — only last name and first name are read</div>`}
+        : `<div class="scan-icon">🪪</div><div style="font-weight:700;margin-bottom:4px;">Scanner la pièce d’identité</div>
+           <div style="font-size:13px;color:var(--ink-dim);">Photo de la carte d’identité ou du passeport — seuls le nom et le prénom sont lus</div>`}
       <input type="file" id="idFileInput" accept="image/*" style="display:none;">
       <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
-        <button class="btn btn-ghost" id="idRetake" style="${wizard.idPhoto?'':'display:none;'}width:auto;">Retake</button>
-        <button class="btn ${wizard.idPhoto?'btn-ghost':'btn-primary'}" id="idCapture" style="width:auto;">${wizard.idPhoto?'Retake with camera':'Use computer camera'}</button>
-        <button class="btn btn-ghost" id="idUpload" style="width:auto;">${wizard.idPhoto?'Choose a different file':'Upload a photo instead'}</button>
+        <button class="btn btn-ghost" id="idRetake" style="${wizard.idPhoto?'':'display:none;'}width:auto;">Reprendre</button>
+        <button class="btn ${wizard.idPhoto?'btn-ghost':'btn-primary'}" id="idCapture" style="width:auto;">${wizard.idPhoto?'Reprendre avec la caméra':'Utiliser la caméra'}</button>
+        <button class="btn btn-ghost" id="idUpload" style="width:auto;">${wizard.idPhoto?'Choisir une autre photo':'Importer une photo'}</button>
       </div>
     </div>
-    <div class="ocr-hint">Last name, first name and arrival time are recorded automatically as soon as the card is read.</div>
+    <div class="ocr-hint">Le nom, le prénom et l’heure d’arrivée sont enregistrés automatiquement dès que la carte est lue.</div>
     <div style="margin-top:18px;display:flex;gap:10px;">
-      <button class="btn btn-ghost" id="skipScan">Driving licence / enter manually</button>
-      <button class="btn btn-primary" id="toFormBtn" ${(wizard.idPhoto && !wizard.ocrRunning) ? '' : 'disabled'}>${wizard.ocrRunning ? 'Reading document…' : 'Continue'}</button>
+      <button class="btn btn-ghost" id="skipScan">Permis de conduire / saisie manuelle</button>
+      <button class="btn btn-primary" id="toFormBtn" ${(wizard.idPhoto && !wizard.ocrRunning) ? '' : 'disabled'}>${wizard.ocrRunning ? 'Lecture en cours…' : 'Continuer'}</button>
     </div>`;
 }
 
@@ -593,7 +593,7 @@ function wireStep(){
       wizard.lastName = last.value.trim();
       wizard.firstName = first.value.trim().split(/\s+/)[0] || '';
       if(!wizard.lastName || !wizard.firstName){
-        showToast('Please enter last name and first name');
+        showToast('Veuillez saisir le nom et le prénom');
         return;
       }
       saveVisitor();
@@ -610,7 +610,7 @@ function wireStep(){
       v.checkOut = Date.now();
       Store.setVisitors(all);
       wizard.checkOut = v.checkOut;
-      showToast(`${v.firstName} ${v.lastName} checked out · ${fmtTime(v.checkOut)}`);
+      showToast(`Départ de ${v.firstName} ${v.lastName} · ${fmtTime(v.checkOut)}`);
       renderWizardStep();
     };
   }
@@ -634,11 +634,11 @@ function cameraOverlayHtml(){
   return `
     <div class="sheet" style="max-width:480px;">
       <div class="sheet-head">
-        <h2>Camera</h2>
+        <h2>Caméra</h2>
         <button class="close-x" id="camCloseX">✕</button>
       </div>
       <div id="camBody" style="text-align:center;">
-        <div style="padding:30px 10px;color:var(--ink-dim);font-size:14px;">Requesting camera access…</div>
+        <div style="padding:30px 10px;color:var(--ink-dim);font-size:14px;">Demande d’accès à la caméra…</div>
       </div>
     </div>`;
 }
@@ -686,7 +686,7 @@ async function openCameraCapture(){
         </div>
         <div style="position:absolute;left:0;right:0;bottom:8px;text-align:center;pointer-events:none;">
           <span style="background:rgba(0,0,0,.55);color:#fff;font-size:12px;padding:4px 10px;border-radius:999px;">
-            Fit the ID card inside the frame
+            Placez la carte dans le cadre
           </span>
         </div>
       </div>
@@ -696,7 +696,7 @@ async function openCameraCapture(){
         <span style="font-size:16px;color:var(--ink-dim);">+</span>
       </div>
       <div style="margin-top:12px;">
-        <button class="btn btn-primary" id="camSnap">Take photo</button>
+        <button class="btn btn-primary" id="camSnap">Prendre la photo</button>
       </div>`;
     const video = document.getElementById('camVideo');
     video.srcObject = cameraStream;
@@ -718,7 +718,7 @@ async function openCameraCapture(){
   }catch(e){
     stopCameraStream();
     closeCameraCapture();
-    showToast('Camera access isn’t available here — choose a photo instead');
+    showToast('Caméra indisponible — choisissez une photo');
     const fi = document.getElementById('idFileInput');
     if(fi) fi.click();
   }
@@ -1529,7 +1529,7 @@ async function runOCR(dataUrl){
   wizard.ocrRunning = true;
   refreshScanButtonsIfOnStep1();
   const statusEl = ()=> document.getElementById('ocrStatus');
-  if(statusEl()) statusEl().textContent = 'Preparing image…';
+  if(statusEl()) statusEl().textContent = 'Préparation de l’image…';
   // Poll window.__ocrLastProgress while we wait on the (possibly still-warming) worker,
   // so the status line keeps updating even during the one-time engine/model download.
   const pollTimer = setInterval(()=>{
@@ -1537,8 +1537,8 @@ async function runOCR(dataUrl){
     const m = window.__ocrLastProgress;
     if(el && m && m.status){
       const pct = (typeof m.progress === 'number') ? ` ${Math.round(m.progress*100)}%` : '';
-      const label = m.status === 'recognizing text' ? 'Reading document'
-        : m.status === 'loading language traineddata' ? 'Downloading reader (first scan only)'
+      const label = m.status === 'recognizing text' ? 'Lecture du document'
+        : m.status === 'loading language traineddata' ? 'Téléchargement du lecteur (premier scan uniquement)'
         : m.status;
       el.textContent = label + pct + '…';
     }
@@ -1560,7 +1560,7 @@ async function runOCR(dataUrl){
   }
   try{
     const processed = await preprocessForOCR(dataUrl);
-    if(statusEl()) statusEl().textContent = 'Loading reader… (first scan can take 15–30s, then it’s instant)';
+    if(statusEl()) statusEl().textContent = 'Chargement du lecteur… (le premier scan peut prendre 15–30 s, ensuite c’est immédiat)';
     const worker = await timeoutGuard(warmOcrWorker());
     const result = await timeoutGuard(worker.recognize(processed, {}, { blocks: true }));
     const text = result && result.data ? result.data.text : '';
@@ -1604,7 +1604,7 @@ async function runOCR(dataUrl){
     // accurate per-character than reading the whole card in one shot, since the name is no
     // longer small and crowded against the background security pattern. Only overrides the
     // coarse guess when this focused read still looks like a plausible name.
-    if(statusEl()) statusEl().textContent = 'Double-checking the name, letter by letter…';
+    if(statusEl()) statusEl().textContent = 'Vérification du nom, lettre par lettre…';
     if(usedMrz){
       // Prefer the real, checksum-validated "mrz" library when it's available and we found
       // all 3 TD1 lines: re-read each one at high zoom with the full MRZ character set (not
@@ -1675,8 +1675,8 @@ async function runOCR(dataUrl){
     refreshScanButtonsIfOnStep1();
     if(statusEl()){
       statusEl().textContent = foundSomething
-        ? 'Scan complete — details pre-filled, please check them.'
-        : 'Scanned, but couldn’t confidently read the fields — please fill them in.';
+        ? 'Scan terminé.'
+        : 'Nom ou prénom illisible — saisie manuelle.';
     }
     // Both names read: register the visit right away and show the record page.
     // Otherwise fall back to typing the missing part.
@@ -1697,8 +1697,8 @@ async function runOCR(dataUrl){
     refreshScanButtonsIfOnStep1();
     if(statusEl()){
       statusEl().textContent = (e && e.message === 'ocr-timeout')
-        ? 'Scanner took too long to load — continuing without auto-fill, please enter details manually.'
-        : 'Could not auto-read this image — please enter details manually.';
+        ? 'Le lecteur met trop de temps à charger — saisie manuelle.'
+        : 'Lecture impossible — saisie manuelle.';
     }
     if(wizard.step === 1 && document.getElementById('wizOverlay')){
       setTimeout(()=>{ if(wizard.step === 1){ wizard.step = 2; renderWizardStep(); } }, 1500);
@@ -1712,12 +1712,12 @@ function stepFormHtml(){
   return `
     ${wizard.idPhoto ? `<div style="text-align:center;margin-bottom:14px;"><img src="${wizard.idPhoto}" style="max-height:120px;border-radius:10px;"></div>` : ''}
     <div class="row2">
-      <div class="field"><label>Last name</label><input id="f_last" autocomplete="off" autocapitalize="characters" value="${esc(wizard.lastName||g.lastName||'')}"></div>
-      <div class="field"><label>First name</label><input id="f_first" autocomplete="off" value="${esc(wizard.firstName||g.firstName||'')}"></div>
+      <div class="field"><label>Nom</label><input id="f_last" autocomplete="off" autocapitalize="characters" value="${esc(wizard.lastName||g.lastName||'')}"></div>
+      <div class="field"><label>Prénom</label><input id="f_first" autocomplete="off" value="${esc(wizard.firstName||g.firstName||'')}"></div>
     </div>
     <div style="display:flex;gap:10px;margin-top:6px;">
-      <button class="btn btn-ghost" id="backTo1">Back</button>
-      <button class="btn btn-primary" id="checkInBtn">Register</button>
+      <button class="btn btn-ghost" id="backTo1">Retour</button>
+      <button class="btn btn-primary" id="checkInBtn">Enregistrer</button>
     </div>`;
 }
 
@@ -1731,14 +1731,14 @@ function stepDoneHtml(){
   const d = new Date(wizard.arrival);
   return `
     <div style="padding:2px 0 4px;">
-      ${row('Last name', esc(wizard.lastName))}
-      ${row('First name', esc(wizard.firstName))}
-      ${row('Date', d.toLocaleDateString([], {weekday:'long', day:'numeric', month:'long', year:'numeric'}))}
-      ${row('Arrival time', fmtTime(wizard.arrival))}
-      ${wizard.checkOut ? row('Departure time', fmtTime(wizard.checkOut), 'var(--ok)') : ''}
+      ${row('Nom', esc(wizard.lastName))}
+      ${row('Prénom', esc(wizard.firstName))}
+      ${row('Date', d.toLocaleDateString('fr-CH', {weekday:'long', day:'numeric', month:'long', year:'numeric'}))}
+      ${row('Heure d’arrivée', fmtTime(wizard.arrival))}
+      ${wizard.checkOut ? row('Heure de départ', fmtTime(wizard.checkOut), 'var(--ok)') : ''}
       <div style="margin-top:20px;">
         ${wizard.checkOut
-          ? `<button class="btn btn-ghost" disabled>Checked out</button>`
+          ? `<button class="btn btn-ghost" disabled>Départ enregistré</button>`
           : `<button class="btn btn-out" id="recCheckout" style="font-size:17px;padding:16px;">Check-out</button>`}
       </div>
     </div>`;
@@ -1757,7 +1757,7 @@ function saveVisitor(){
   wizard.recordId = record.id;
   wizard.arrival = record.checkIn;
   wizard.idPhoto = null;
-  showToast('Visitor checked in');
+  showToast('Visiteur enregistré');
 }
 </script>
 
