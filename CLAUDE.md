@@ -18,7 +18,9 @@ localStorage on the device that opened the page.
 2. As soon as both names are read, the visit is **saved automatically** with the **arrival
    date and time** (time of the scan), with no confirmation step.
 3. The app then shows a **record page**: last name, first name, date, arrival time — and a
-   single action, the **Check-out** button (green). No signature, no host, no company, no badge.
+   main action, the **Check-out** button (green). Below it, two small links — **Modifier**
+   (fix a misread name by hand) and **Supprimer** (delete the visit, with confirmation).
+   Tapping a visitor in any list reopens this record page. No signature, host, company or badge.
 4. **Check-out** records the departure time. A visitor not checked out by the end of the day
    (default 18:00, adjustable on the home page) is shown **in red**.
 
