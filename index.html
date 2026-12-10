@@ -181,7 +181,7 @@
 // front desk can keep running an old version after an update. On open (and whenever the
 // page comes back to the foreground) fetch the live file, bypassing the cache, and reload
 // if its version differs from the one running.
-const APP_VERSION = '2026-12-10.5';
+const APP_VERSION = '2026-12-10.6';
 // Test mode (open the page with ?test=1): shows the raw name line the scanner read.
 const TEST_MODE = new URLSearchParams(location.search).get('test') === '1';
 (function(){
@@ -286,7 +286,7 @@ function visitorRowHtml(v, now, opts){
   return `
     <div class="visitor-row ${late?'late':''}">
       <div class="avatar" ${v.checkOut?'style="background:#eef0f3;color:var(--ink-dim);"':''}>${esc(initials(v.firstName, v.lastName))}</div>
-      <div class="vr-main">
+      <div class="vr-main" onclick="openRecord('${v.id}')" style="cursor:pointer;" title="Ouvrir la fiche">
         <div class="vr-name">${esc(v.lastName)} ${esc(v.firstName)}</div>
         <div class="vr-meta">${when}</div>
       </div>
@@ -510,6 +510,26 @@ function openNewVisitor(){
     </div>`;
   renderWizardStep();
 }
+// Open the record page of an existing visit (from the lists), to check out, edit or delete.
+window.openRecord = function(id){
+  const v = Store.getVisitors().find(x=>x.id===id);
+  if(!v) return;
+  resetWizard();
+  Object.assign(wizard, { step:3, recordId:v.id, lastName:v.lastName, firstName:v.firstName,
+    arrival:v.checkIn, checkOut:v.checkOut, mrzLine:v.mrzLine||'' });
+  document.getElementById('overlayRoot').innerHTML = `
+    <div class="overlay" id="wizOverlay">
+      <div class="sheet">
+        <div class="sheet-head">
+          <h2 data-fixed="1">Fiche visiteur</h2>
+          <button class="close-x" onclick="closeWizard()">✕</button>
+        </div>
+        <div class="step-dots" id="stepDots"></div>
+        <div id="wizBody"></div>
+      </div>
+    </div>`;
+  renderWizardStep();
+};
 function closeWizard(){
   document.getElementById('overlayRoot').innerHTML = '';
   if(typeof setView === 'function') setView(currentView);
@@ -529,7 +549,7 @@ function renderWizardStep(){
   if(wizard.step === 2) body.innerHTML = stepFormHtml();
   if(wizard.step === 3) body.innerHTML = stepDoneHtml();
   const h = document.querySelector('#wizOverlay .sheet-head h2');
-  if(h) h.textContent = wizard.step === 3 ? 'Visiteur enregistré' : 'Nouveau visiteur';
+  if(h && !h.dataset.fixed) h.textContent = wizard.step === 3 ? 'Visiteur enregistré' : 'Nouveau visiteur';
   wireStep();
 }
 
@@ -604,12 +624,44 @@ function wireStep(){
     };
   }
   if(wizard.step === 3){
-    const btn = document.getElementById('recCheckout');
-    if(btn) btn.onclick = ()=>{
-      const all = Store.getVisitors();
-      const v = all.find(x=>x.id===wizard.recordId);
+    const findRec = ()=>{ const all = Store.getVisitors(); return { all, v: all.find(x=>x.id===wizard.recordId) }; };
+    const edit = document.getElementById('recEdit');
+    if(edit) edit.onclick = (e)=>{ e.preventDefault(); wizard.editing = true; renderWizardStep(); document.getElementById('e_last').focus(); };
+    const cancel = document.getElementById('editCancel');
+    if(cancel) cancel.onclick = ()=>{ wizard.editing = false; renderWizardStep(); };
+    const saveBtn = document.getElementById('editSave');
+    if(saveBtn) saveBtn.onclick = ()=>{
+      const last = document.getElementById('e_last').value.trim();
+      const first = document.getElementById('e_first').value.trim();
+      if(!last || !first){ showToast('Veuillez saisir le nom et le prénom'); return; }
+      const { all, v } = findRec();
       if(!v) return;
-      v.checkOut = Date.now();
+      v.lastName = last; v.firstName = first;
+      Store.setVisitors(all);
+      wizard.lastName = last; wizard.firstName = first; wizard.editing = false;
+      showToast('Fiche modifiée');
+      renderWizardStep();
+    };
+    const del = document.getElementById('recDelete');
+    if(del) del.onclick = async (e)=>{
+      e.preventDefault();
+      const ok = await askConfirm(`Supprimer la visite de <b>${esc(wizard.firstName)} ${esc(wizard.lastName)}</b> ?<br><span style="font-size:13px;color:var(--ink-dim);">Cette action est définitive.</span>`, 'Supprimer', 'btn-out');
+      if(!ok) return;
+      Store.setVisitors(Store.getVisitors().filter(x=>x.id!==wizard.recordId));
+      showToast('Visite supprimée');
+      closeWizard();
+    };
+    const btn = document.getElementById('recCheckout');
+    if(btn) btn.onclick = async ()=>{
+      const { all, v } = findRec();
+      if(!v) return;
+      if(sameDay(v.checkIn, Date.now())){
+        v.checkOut = Date.now();
+      } else {
+        const when = await askDepartureTime(v);   // visit from an earlier day
+        if(!when) return;
+        v.checkOut = when;
+      }
       Store.setVisitors(all);
       wizard.checkOut = v.checkOut;
       showToast(`Départ de ${v.firstName} ${v.lastName} · ${fmtTime(v.checkOut)}`);
@@ -1158,8 +1210,16 @@ function stepDoneHtml(){
   const d = new Date(wizard.arrival);
   return `
     <div style="padding:2px 0 4px;">
-      ${row('Nom', esc(wizard.lastName))}
-      ${row('Prénom', esc(wizard.firstName))}
+      ${wizard.editing ? `
+        <div class="row2" style="margin-top:4px;">
+          <div class="field"><label>Nom</label><input id="e_last" autocomplete="off" value="${esc(wizard.lastName)}"></div>
+          <div class="field"><label>Prénom</label><input id="e_first" autocomplete="off" value="${esc(wizard.firstName)}"></div>
+        </div>
+        <div style="display:flex;gap:10px;margin-bottom:6px;">
+          <button class="btn btn-ghost btn-sm" id="editCancel" style="flex:1;">Annuler</button>
+          <button class="btn btn-primary btn-sm" id="editSave" style="flex:1;">Enregistrer</button>
+        </div>`
+      : `${row('Nom', esc(wizard.lastName))}${row('Prénom', esc(wizard.firstName))}`}
       ${row('Date', d.toLocaleDateString('fr-CH', {weekday:'long', day:'numeric', month:'long', year:'numeric'}))}
       ${row('Heure d’arrivée', fmtTime(wizard.arrival))}
       ${wizard.checkOut ? row('Heure de départ', fmtTime(wizard.checkOut), 'var(--ok)') : ''}
@@ -1167,8 +1227,13 @@ function stepDoneHtml(){
       <div style="margin-top:20px;">
         ${wizard.checkOut
           ? `<button class="btn btn-ghost" disabled>Départ enregistré</button>`
-          : `<button class="btn btn-checkout" id="recCheckout" style="font-size:17px;padding:16px;">Check-out</button>`}
+          : `<button class="btn btn-checkout" id="recCheckout" style="font-size:17px;padding:16px;" ${wizard.editing?'disabled':''}>Check-out</button>`}
       </div>
+      ${wizard.editing ? '' : `
+      <div style="display:flex;justify-content:center;gap:28px;margin-top:14px;font-size:13.5px;">
+        <a href="#" id="recEdit" style="color:var(--accent);font-weight:600;text-decoration:none;">✎ Modifier</a>
+        <a href="#" id="recDelete" style="color:var(--danger);font-weight:600;text-decoration:none;">🗑 Supprimer</a>
+      </div>`}
     </div>`;
 }
 
@@ -1178,6 +1243,7 @@ function saveVisitor(){
   const record = {
     id: 'v_' + Date.now() + '_' + Math.random().toString(36).slice(2,7),
     firstName: wizard.firstName, lastName: wizard.lastName,
+    ...(TEST_MODE && wizard.mrzLine ? { mrzLine: wizard.mrzLine } : {}),
     checkIn: wizard.arrival || Date.now(), checkOut: null
   };
   all.push(record);
