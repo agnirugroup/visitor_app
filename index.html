@@ -181,7 +181,9 @@
 // front desk can keep running an old version after an update. On open (and whenever the
 // page comes back to the foreground) fetch the live file, bypassing the cache, and reload
 // if its version differs from the one running.
-const APP_VERSION = '2026-12-10.4';
+const APP_VERSION = '2026-12-10.5';
+// Test mode (open the page with ?test=1): shows the raw name line the scanner read.
+const TEST_MODE = new URLSearchParams(location.search).get('test') === '1';
 (function(){
   function check(){
     const base = location.href.split('#')[0].split('?')[0];
@@ -193,7 +195,7 @@ const APP_VERSION = '2026-12-10.4';
         const tried = sessionStorage.getItem('vms_reload_for');
         if(tried === m[1]) return; // already tried once for this version — don't loop
         sessionStorage.setItem('vms_reload_for', m[1]);
-        if(!document.getElementById('wizOverlay')) location.replace(base + '?v=' + encodeURIComponent(m[1]));
+        if(!document.getElementById('wizOverlay')) location.replace(base + '?v=' + encodeURIComponent(m[1]) + (TEST_MODE ? '&test=1' : ''));
       })
       .catch(()=>{});
   }
@@ -332,7 +334,7 @@ function renderDashboard(){
       Les visiteurs sans check-out passent en rouge après
       <input type="time" id="eodInput" value="${esc(Store.getEndOfDay())}" style="font:inherit;border:1px solid var(--line);border-radius:8px;padding:3px 6px;background:#fff;">
     </div>
-    <div style="text-align:center;font-size:11px;color:#b7bec8;margin-top:10px;">version ${APP_VERSION}</div>`;
+    <div style="text-align:center;font-size:11px;color:#b7bec8;margin-top:10px;">version ${APP_VERSION}${TEST_MODE?' · <b style="color:#8a6a1f;">mode test</b>':''}</div>`;
   document.getElementById('main').innerHTML = html;
   document.getElementById('toMonths').onclick = (e)=>{ e.preventDefault(); setView('history'); };
   document.getElementById('eodInput').onchange = (e)=>{
@@ -1123,6 +1125,13 @@ async function runOCR(dataUrl){
   }
 }
 
+function testLineHtml(){
+  return `<div style="margin-top:12px;padding:10px 12px;border-radius:10px;background:#fff8e8;border:1px solid #f3e3b8;font-size:12px;color:#8a6a1f;">
+    <b>Mode test</b> — ligne lue :<br>
+    <code style="font-size:13px;word-break:break-all;color:var(--ink);">${wizard.mrzLine ? esc(wizard.mrzLine) : '(aucune ligne trouvée)'}</code>
+  </div>`;
+}
+
 // ---------- STEP 2: MANUAL ENTRY (driving licence, or scan couldn't read both names) ----------
 function stepFormHtml(){
   const g = wizard.ocrGuess || {};
@@ -1135,7 +1144,8 @@ function stepFormHtml(){
     <div style="display:flex;gap:10px;margin-top:6px;">
       <button class="btn btn-ghost" id="backTo1">Retour</button>
       <button class="btn btn-primary" id="checkInBtn">Enregistrer</button>
-    </div>`;
+    </div>
+    ${TEST_MODE && wizard.idPhoto ? testLineHtml() : ''}`;
 }
 
 // ---------- STEP 3: RECORD PAGE ----------
@@ -1153,6 +1163,7 @@ function stepDoneHtml(){
       ${row('Date', d.toLocaleDateString('fr-CH', {weekday:'long', day:'numeric', month:'long', year:'numeric'}))}
       ${row('Heure d’arrivée', fmtTime(wizard.arrival))}
       ${wizard.checkOut ? row('Heure de départ', fmtTime(wizard.checkOut), 'var(--ok)') : ''}
+      ${TEST_MODE ? testLineHtml() : ''}
       <div style="margin-top:20px;">
         ${wizard.checkOut
           ? `<button class="btn btn-ghost" disabled>Départ enregistré</button>`
